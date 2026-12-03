@@ -45,7 +45,10 @@ _session: Any = None
 def node_exe() -> str:
     """Ducky's pinned Node (set up on first use), else node on PATH; "" when neither."""
     try:
-        from backend.sandbox.runtimes import setup
+        try:
+            from backend.plugin_api import setup
+        except ImportError:  # app older than backend.plugin_api
+            from backend.sandbox.runtimes import setup
 
         got = setup("node")
         if got.get("ok"):
