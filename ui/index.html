@@ -431,6 +431,7 @@ window.addEventListener("message", (ev) => {
   else if (push.type === "browser_pane_new_window" && push.url) openTab(push.url);
   else if (push.type === "browser_tab_command") onTabCommand(push);
   else if (push.type === "browser_pane_snapshot") showSnapshot(push.data || "");
+  else if (push.type === "panel.visibility") panelVisible = push.visible !== false;
 });
 
 /* ── Page tabs: each is its own native pane, `<this tab>::<id>` on the host ── */
@@ -1061,6 +1062,40 @@ function reportBounds() {
 new ResizeObserver(reportBounds).observe(els.content);
 window.addEventListener("resize", reportBounds);
 setInterval(reportBounds, 250);
+
+/* ── The app hid the page and nothing puts it back ── */
+
+// Hides the app undoes itself: Ducky UI over the page, a cover, this tab off screen, another
+// page shown in its place.
+const OWN_HIDES = /^(covered_by|ui_cover|panel_hidden|tab_off_screen|another pane shown)/;
+const HEAL_EVERY_MS = 2000;
+let panelVisible = true;
+let lastHeal = 0;
+
+function hiddenByMistake(state) {
+  return !!state && state.ok !== false && state.visible === false && !OWN_HIDES.test(String(state.hidden_why || ""));
+}
+
+/** Dec 10 2026: another plugin panel showing (a title-bar plugin menu too) or a crashed helper
+ * process hid the page, and the app pinned it again only a minute later: a blank Browser tab.
+ * Asking for the tab again (no url: nothing navigates) makes the app pin it now. */
+function healHiddenPage() {
+  const tab = activeTab;
+  if (!tab || !panelVisible || siteInfoOpen || urlFocused || document.hidden) return;
+  const r = els.content.getBoundingClientRect();
+  if (r.width <= 2 || r.height <= 2) return;
+  call("browser.state", { tab })
+    .then((state) => {
+      if (tab !== activeTab || !panelVisible || !hiddenByMistake(state)) return;
+      if (Date.now() - lastHeal < HEAL_EVERY_MS) return;
+      lastHeal = Date.now();
+      lastRectKey = "";
+      reportBounds();
+      return call("browser.open", { tab, url: "" });
+    })
+    .catch(() => {});
+}
+setInterval(healHiddenPage, HEAL_EVERY_MS);
 
 async function loadPrefs() {
   try {
