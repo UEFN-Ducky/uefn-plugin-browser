@@ -400,6 +400,8 @@ let suggestItems = [];
 let suggestIndex = -1;
 let suggestOpen = false;
 let uiCovered = false;
+/** The app cuts our popups out of the page (its browser.bounds answers holes: true). */
+let hostHoles = false;
 let suppressBlurNav = false;
 
 function isAppLoopbackUrl(url) {
@@ -600,7 +602,8 @@ let lastConnection = "neutral";
 function setUiCover(on) {
   // Site-info only. Never leave cover stuck — always resync bounds after.
   uiCovered = !!on;
-  call("browser.ui_cover", { cover: uiCovered }).catch(() => {});
+  // An app that cuts popups out of the page gets the bubble as a hole (reportBounds) instead.
+  if (!hostHoles) call("browser.ui_cover", { cover: uiCovered }).catch(() => {});
   lastRectKey = "";
   reportBounds();
 }
@@ -864,6 +867,7 @@ function closeSuggest() {
   suggestItems = [];
   els.suggest.classList.remove("is-open");
   els.suggest.innerHTML = "";
+  reportBounds();
 }
 
 function renderSuggest() {
@@ -895,6 +899,7 @@ function renderSuggest() {
   placeSuggest();
   els.suggest.classList.add("is-open");
   suggestOpen = true;
+  reportBounds();
 }
 
 function openSuggestFor(query) {
@@ -1032,15 +1037,27 @@ document.addEventListener("keydown", (e) => {
 });
 
 let lastRectKey = "";
+
+/** The address bar's list and the site-info bubble, where they are open over the page. */
+function popupHoles() {
+  return [suggestOpen && els.suggest, siteInfoOpen && els.siteInfo]
+    .filter(Boolean)
+    .map((el) => el.getBoundingClientRect())
+    .filter((b) => b.width > 0 && b.height > 0)
+    .map((b) => ({ x: b.x, y: b.y, width: b.width, height: b.height }));
+}
+
 function reportBounds() {
   if (!activeTab) return;
   const r = els.content.getBoundingClientRect();
-  // Hide native WebView2 while the address bar is focused (or site-info is open).
-  // Otherwise the OS pane sits on top of HTML suggestions and steals focus/clicks —
-  // which is what made the URL bar feel "broken". Prefer bounds.visible over
-  // ui_cover refcount (that path used to stick and leave every pane black).
-  const visible = !siteInfoOpen && !urlFocused;
-  const key = activeTab + "," + [r.x, r.y, r.width, r.height, visible ? 1 : 0].map((n) => Math.round(n * 10)).join(",");
+  // The native page draws over HTML. An app that cuts holes keeps the page up and shows the
+  // address bar's list and the site-info bubble through holes (Dec 11 2026: focusing the
+  // address bar blanked the whole page). An older app: hide the page while they are open, or
+  // it sits on top of the suggestions and steals their clicks.
+  const visible = hostHoles || (!siteInfoOpen && !urlFocused);
+  const holes = hostHoles ? popupHoles() : [];
+  const key = activeTab + "," + [r.x, r.y, r.width, r.height, visible ? 1 : 0, ...holes.flatMap((h) => [h.x, h.y, h.width, h.height])]
+    .map((n) => Math.round(n * 10)).join(",");
   if (key === lastRectKey) return;
   // Only lock the key after a successful pin — a failed first call used to
   // permanently skip retries at the same size (YouTube in URL, black content).
@@ -1051,9 +1068,15 @@ function reportBounds() {
     width: r.width,
     height: r.height,
     visible,
+    holes,
   })
     .then((res) => {
       if (!res || res.ok === false) lastRectKey = "";
+      else if (res.holes === true && !hostHoles) {
+        hostHoles = true;
+        lastRectKey = "";
+        reportBounds();
+      }
     })
     .catch(() => {
       lastRectKey = "";
