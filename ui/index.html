@@ -29,13 +29,14 @@
   /* Floating card like the chat panel: small gap from the shell, rounded top corners. */
   #app {
     position: absolute;
-    inset: 6px 6px 0;
+    inset: 6px;
     display: flex;
     flex-direction: column;
     background: var(--bg);
     border: 1px solid var(--border);
-    border-bottom: none;
-    border-radius: 10px 10px 0 0;
+    border-radius: 10px 10px 8px 8px;
+    /* The native page is square: keep it above the rounded bottom corners. */
+    padding-bottom: 8px;
     overflow: hidden;
   }
   #tabstrip {
