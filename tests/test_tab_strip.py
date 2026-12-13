@@ -91,7 +91,12 @@ def test_the_shield_shows_blocked_count_and_turns_blocking_off_per_site() -> Non
             page.evaluate("([t, u, b]) => window.postMessage({channel: 'uefn-plugin-ui', event: {type: 'browser_pane_state',"
                           " pane_id: 'B::' + t, url: u, ready: true, blocked: b}}, '*')", [tab, url, blocked])
 
+        # An app without the blocker sends no count: the button stays hidden.
+        state("https://www.news.com/", None)
+        shown = "getComputedStyle(document.getElementById('shield')).display !== 'none'"
+        page.wait_for_function(f"!({shown})")
         state("https://www.news.com/story", 3)
+        page.wait_for_function(shown)
         page.wait_for_function("document.getElementById('shield').classList.contains('off')")
         state("https://shop.com/", 5)
         page.wait_for_function("!document.getElementById('shield').classList.contains('off')"

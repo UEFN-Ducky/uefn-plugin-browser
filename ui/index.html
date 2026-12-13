@@ -346,6 +346,7 @@
   .si-btn:hover { background: rgba(255,255,255,0.08); }
   #shield { position: relative; color: #4ade80; }
   #shield.off { color: inherit; opacity: 0.55; }
+  #toolbar #shield[hidden] { display: none; }
   #shield-count { position: absolute; top: 0; right: -2px; min-width: 14px; padding: 0 3px; border-radius: 7px;
     background: #166534; color: #fff; font-size: 9px; line-height: 14px; text-align: center; pointer-events: none; }
   #shield-count:empty, #shield.off #shield-count { display: none; }
@@ -385,7 +386,7 @@
       </button>
       <input id="url" type="text" spellcheck="false" autocomplete="off" placeholder="Search or enter address" aria-label="Address bar" aria-autocomplete="list" aria-controls="suggest" />
     </div>
-    <button id="shield" title="Ads and trackers blocked" aria-label="Ad and tracker blocking for this site">
+    <button id="shield" hidden title="Ads and trackers blocked" aria-label="Ad and tracker blocking for this site">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z"/></svg>
       <span id="shield-count"></span>
     </button>
@@ -863,6 +864,8 @@ function shieldSite() {
 function paintShield(blocked) {
   const site = shieldSite();
   const off = !!site && shieldOff.includes(site);
+  // An app without the blocker sends no count: no button that does nothing.
+  els.shield.hidden = typeof blocked !== "number";
   els.shield.classList.toggle("off", off);
   els.shield.disabled = !site;
   els.shieldCount.textContent = blocked > 0 ? String(blocked > 99 ? "99+" : blocked) : "";
