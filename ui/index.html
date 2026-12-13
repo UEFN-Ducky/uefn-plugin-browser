@@ -344,6 +344,11 @@
     cursor: pointer;
   }
   .si-btn:hover { background: rgba(255,255,255,0.08); }
+  #shield { position: relative; color: #4ade80; }
+  #shield.off { color: inherit; opacity: 0.55; }
+  #shield-count { position: absolute; top: 0; right: -2px; min-width: 14px; padding: 0 3px; border-radius: 7px;
+    background: #166534; color: #fff; font-size: 9px; line-height: 14px; text-align: center; pointer-events: none; }
+  #shield-count:empty, #shield.off #shield-count { display: none; }
 </style>
 </head>
 <body>
@@ -380,6 +385,10 @@
       </button>
       <input id="url" type="text" spellcheck="false" autocomplete="off" placeholder="Search or enter address" aria-label="Address bar" aria-autocomplete="list" aria-controls="suggest" />
     </div>
+    <button id="shield" title="Ads and trackers blocked" aria-label="Ad and tracker blocking for this site">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z"/></svg>
+      <span id="shield-count"></span>
+    </button>
     <button id="home" title="Home" aria-label="Home">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/></svg>
     </button>
@@ -408,6 +417,8 @@ const SUGGEST_MAX = 8;
 let homepage = HOMEPAGE_DEFAULT;
 let searchEngine = "duckduckgo";
 let searchCustom = "";
+/** Sites the ad and tracker blocker is off for (the shield button), kept in the prefs. */
+let shieldOff = [];
 let historyCache = [];
 let suggestItems = [];
 let suggestIndex = -1;
@@ -632,6 +643,8 @@ const els = {
   reload: document.getElementById("reload"),
   reloadIcon: document.getElementById("reload-icon"),
   stopIcon: document.getElementById("stop-icon"),
+  shield: document.getElementById("shield"),
+  shieldCount: document.getElementById("shield-count"),
   urlWrap: document.getElementById("url-wrap"),
   url: document.getElementById("url"),
   sec: document.getElementById("sec"),
@@ -817,6 +830,7 @@ function paintTab(t) {
   els.reloadIcon.style.display = loading ? "none" : "";
   els.stopIcon.style.display = loading ? "" : "none";
   els.reload.title = loading ? "Stop" : "Reload";
+  paintShield(s.blocked);
   if (s.connection) lastConnection = s.connection;
   if (!urlFocused) {
     els.url.value = currentUrl;
@@ -834,6 +848,32 @@ function paintTab(t) {
     call("prefs.set", { id: "lastUrl", value: currentUrl }).catch(() => {});
     pushHistory(currentUrl, s.title || "");
   }
+}
+
+/** The site of the page on screen, as the shield list keeps it (no `www.`), or "". */
+function shieldSite() {
+  try {
+    const u = new URL(currentUrl);
+    return /^https?:$/.test(u.protocol) ? u.hostname.replace(/^www\./, "").toLowerCase() : "";
+  } catch (_) {
+    return "";
+  }
+}
+
+function paintShield(blocked) {
+  const site = shieldSite();
+  const off = !!site && shieldOff.includes(site);
+  els.shield.classList.toggle("off", off);
+  els.shield.disabled = !site;
+  els.shieldCount.textContent = blocked > 0 ? String(blocked > 99 ? "99+" : blocked) : "";
+  els.shield.title = !site ? "Ad and tracker blocking"
+    : off ? `Ads and trackers allowed on ${site}. Click to block them again.`
+    : `${blocked > 0 ? blocked : "No"} ads and trackers blocked on this page. Click if ${site} doesn't work right.`;
+}
+
+/** Tell the launcher which sites the blocker is off for (it forgets them when Ducky closes). */
+function sendShield() {
+  return callTab("browser.command", { command: "shield", off: shieldOff }).catch(() => {});
 }
 
 function pushHistory(url, title) {
@@ -995,6 +1035,15 @@ els.reload.addEventListener("click", () =>
 );
 document.getElementById("newtab").addEventListener("click", () => openTab(homepage));
 els.home.addEventListener("click", () => navigateTo(homepage));
+els.shield.addEventListener("click", async () => {
+  const site = shieldSite();
+  if (!site) return;
+  shieldOff = shieldOff.includes(site) ? shieldOff.filter((h) => h !== site) : [...shieldOff, site];
+  call("prefs.set", { id: "shieldOff", value: shieldOff }).catch(() => {});
+  await sendShield();
+  paintShield(0);
+  callTab("browser.command", { command: "reload" }).catch(() => {});
+});
 els.settings.addEventListener("click", () => {
   closeSuggest();
   closeSiteInfo();
@@ -1195,6 +1244,11 @@ async function loadPrefs() {
     const sc = await call("prefs.get", { id: "searchCustom" });
     if (sc && typeof sc.value === "string") searchCustom = sc.value;
   } catch (_) { /* first run */ }
+  try {
+    const so = await call("prefs.get", { id: "shieldOff" });
+    if (so && Array.isArray(so.value)) shieldOff = so.value.filter((h) => typeof h === "string");
+  } catch (_) { /* first run */ }
+  await sendShield();
   await refreshHistoryCache();
 }
 

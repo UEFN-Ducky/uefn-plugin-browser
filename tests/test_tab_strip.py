@@ -73,6 +73,39 @@ def test_a_reopened_window_brings_back_its_tabs_and_loads_only_the_one_shown() -
         browser.close()
 
 
+def test_the_shield_shows_blocked_count_and_turns_blocking_off_per_site() -> None:
+    sync_api = pytest.importorskip("playwright.sync_api")
+    with sync_api.sync_playwright() as pw:
+        browser = _launch(pw)
+        page = browser.new_page()
+        page.add_init_script("window.__prefs = {shieldOff: ['news.com']};")
+        page.add_init_script(FAKE_HOST)
+        page.goto(PAGE.as_uri())
+        # The saved sites reach the launcher at start.
+        page.wait_for_function("window.__calls.some(c => c.method === 'browser.command' && c.params.command === 'shield'"
+                               " && c.params.off.join() === 'news.com')")
+        page.wait_for_function("window.__calls.some(c => c.method === 'browser.open')")
+        tab = next(c["params"]["tab"] for c in page.evaluate("window.__calls") if c["method"] == "browser.open")
+
+        def state(url: str, blocked: int) -> None:
+            page.evaluate("([t, u, b]) => window.postMessage({channel: 'uefn-plugin-ui', event: {type: 'browser_pane_state',"
+                          " pane_id: 'B::' + t, url: u, ready: true, blocked: b}}, '*')", [tab, url, blocked])
+
+        state("https://www.news.com/story", 3)
+        page.wait_for_function("document.getElementById('shield').classList.contains('off')")
+        state("https://shop.com/", 5)
+        page.wait_for_function("!document.getElementById('shield').classList.contains('off')"
+                               " && document.getElementById('shield-count').textContent === '5'")
+
+        page.click("#shield")
+        page.wait_for_function("(window.__prefs.shieldOff || []).join() === 'news.com,shop.com'")
+        page.wait_for_function("window.__calls.some(c => c.method === 'browser.command' && c.params.command === 'reload')")
+        sent = [c["params"]["off"] for c in page.evaluate("window.__calls")
+                if c["method"] == "browser.command" and c["params"]["command"] == "shield"]
+        assert sent[-1] == ["news.com", "shop.com"]
+        browser.close()
+
+
 def test_page_tabs_open_switch_close_and_follow_agents() -> None:
     sync_api = pytest.importorskip("playwright.sync_api")
     with sync_api.sync_playwright() as pw:
