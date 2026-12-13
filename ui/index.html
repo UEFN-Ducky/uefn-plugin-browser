@@ -452,8 +452,13 @@ window.addEventListener("message", (ev) => {
 /* ── Page tabs: each is its own native pane, `<this tab>::<id>` on the host ── */
 
 const TAB_ID = /^[A-Za-z0-9_-]{1,24}$/;
-const tabs = []; // { id, url, title, loading }
+const tabs = []; // { id, url, title, loading, asleep: no native page yet (restored, not shown) }
 let activeTab = "";
+/** This Browser window's own editor tab id (`plugin:browser:browser`, `…~<id>`): what its
+ *  page tabs are saved under, so the globe's list, a reopen and a restart bring them back. */
+let myTab = "";
+const WIN_PREFIX = "win:";
+let saveTimer = 0;
 
 function newTabId() {
   return "t" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
@@ -492,6 +497,32 @@ function renderTabs() {
     });
     box.appendChild(el);
   }
+  saveWindow();
+}
+
+/** Remember this window's page tabs. No page left: the window is forgotten, at once (the
+ *  editor tab closes right after). */
+function saveWindow() {
+  if (!myTab) return;
+  clearTimeout(saveTimer);
+  const pages = tabs.filter((t) => t.url && t.url !== "about:blank");
+  const value = pages.length
+    ? { tabs: pages.map((t) => ({ id: t.id, url: t.url, title: t.title || "" })), active: activeTab, at: Date.now() }
+    : null;
+  const save = () => call("prefs.set", { id: WIN_PREFIX + myTab, value }).catch(() => {});
+  if (!value) save();
+  else saveTimer = setTimeout(save, 300);
+}
+
+async function savedWindow() {
+  if (!myTab) return null;
+  try {
+    const res = await call("prefs.get", { id: WIN_PREFIX + myTab });
+    const v = res && res.value;
+    return v && Array.isArray(v.tabs) ? v : null;
+  } catch (_) {
+    return null;
+  }
 }
 
 function hidePane(id) {
@@ -503,6 +534,7 @@ function activateTab(id) {
   if (!t) return;
   if (activeTab && activeTab !== id) hidePane(activeTab);
   activeTab = id;
+  if (t.asleep) loadTab(t);
   closeSuggest();
   closeSiteInfo();
   showSnapshot("");
@@ -519,22 +551,31 @@ function openTab(url, id) {
     return tid;
   }
   const target = url ? toNavigable(url) : homepage;
-  tabs.push({ id: tid, url: target, title: "", loading: true });
+  tabs.push({ id: tid, url: target, title: "", loading: true, asleep: true });
   activateTab(tid);
-  call("browser.open", { tab: tid, url: target })
+  lastRectKey = "";
+  reportBounds();
+  return tid;
+}
+
+/** Make a page tab's native page: a new tab, or a restored one the first time it is shown. */
+function loadTab(t) {
+  t.asleep = false;
+  t.loading = true;
+  call("browser.open", { tab: t.id, url: t.url || homepage })
     .then((state) => {
       if (state && state.ok === false) throw new Error(state.error || "open failed");
-      if (state) onPaneState(Object.assign({}, state, { pane_id: state.pane_id || "::" + tid }));
+      // An app before `browser.tabs` named the tab: the page's pane id does.
+      const pid = state && typeof state.pane_id === "string" ? state.pane_id : "";
+      if (!myTab && pid.includes("::")) myTab = pid.slice(0, pid.indexOf("::"));
+      if (state) onPaneState(Object.assign({}, state, { pane_id: pid || "::" + t.id }));
     })
     .catch((err) => {
-      if (tid !== activeTab) return;
+      if (t.id !== activeTab) return;
       els.notice.textContent = String(err && err.message ? err.message : err);
       els.notice.classList.add("failed");
       els.notice.classList.remove("hidden");
     });
-  lastRectKey = "";
-  reportBounds();
-  return tid;
 }
 
 function closeTab(id) {
@@ -547,7 +588,7 @@ function closeTab(id) {
     const next = tabs[i] || tabs[i - 1];
     if (next) activateTab(next.id);
     // Last page closed: shell.boot (ui/boot.js) closes the Browser editor tab.
-    else parent.postMessage({ channel: "browser-plugin-boot", type: "close-editor-tab" }, "*");
+    else parent.postMessage({ channel: "browser-plugin-boot", type: "close-editor-tab", tab: myTab }, "*");
   }
   renderTabs();
 }
@@ -757,8 +798,9 @@ function openSiteInfo() {
 function onPaneState(s) {
   const t = tabById(subOf(s.pane_id));
   if (!t) return;
+  // A page loading again (a restored tab) keeps its title until it has its own.
+  t.title = s.title || (s.url && s.url !== t.url ? "" : t.title || "");
   t.url = s.url || t.url;
-  t.title = s.title || "";
   t.loading = !!s.loading;
   t.state = s;
   renderTabs();
@@ -1166,15 +1208,29 @@ async function boot(attempt) {
     // Reload / remount: reattach to the page tabs still open on the host.
     const open = await call("browser.tabs", {});
     if (open && open.ok === false) throw new Error(open.error || "browser panes unavailable");
+    if (open && typeof open.tab === "string" && open.tab) myTab = open.tab;
     const panes = ((open && open.panes) || []).filter((p) => TAB_ID.test(subOf(p.pane_id)));
     panes.sort((a, b) => (subOf(a.pane_id) < subOf(b.pane_id) ? -1 : 1));
-    if (!panes.length) {
-      openTab(homepage || HOMEPAGE_DEFAULT);
-    } else if (!tabs.length) {
-      for (const p of panes) tabs.push({ id: subOf(p.pane_id), url: p.url || "", title: p.title || "", loading: !!p.loading, state: p });
-      const shown = panes.find((p) => p.visible) || panes[panes.length - 1];
-      activateTab(subOf(shown.pane_id));
-      for (const t of tabs) call("browser.open", { tab: t.id, url: "" }).catch(() => {});
+    if (!tabs.length) {
+      // Reload: the pages still open on the host. Reopen or restart: the window's saved
+      // tabs, asleep until shown (one page loads, not every one).
+      const saved = await savedWindow();
+      const paneTab = (p) => ({ id: subOf(p.pane_id), url: p.url || "", title: p.title || "", loading: !!p.loading, state: p });
+      const live = new Map(panes.map((p) => [subOf(p.pane_id), p]));
+      for (const s of saved ? saved.tabs : []) {
+        if (!s || !TAB_ID.test(String(s.id)) || tabById(s.id)) continue;
+        const p = live.get(s.id);
+        tabs.push(p ? paneTab(p) : { id: s.id, url: String(s.url || ""), title: String(s.title || ""), loading: false, asleep: true });
+      }
+      for (const p of panes) if (!tabById(subOf(p.pane_id))) tabs.push(paneTab(p));
+      if (!tabs.length) {
+        openTab(homepage || HOMEPAGE_DEFAULT);
+      } else {
+        const shown = panes.find((p) => p.visible);
+        const pick = (shown && subOf(shown.pane_id)) || (saved && tabById(saved.active) ? saved.active : tabs[tabs.length - 1].id);
+        for (const t of tabs) if (!t.asleep) call("browser.open", { tab: t.id, url: "" }).catch(() => {});
+        activateTab(pick);
+      }
     }
     // Second tick after layout — first rect is often 0×0 and left the pane invisible.
     requestAnimationFrame(() => {

@@ -1,6 +1,8 @@
 /**
- * Browser plugin shell.boot — header button opens the Browser tab; Settings popup (toolbar gear).
- * One Browser editor tab; its page tabs live inside it (ui/index.html tab strip).
+ * Browser plugin shell.boot — the header button drops down the Browser windows; Settings popup
+ * (toolbar gear). Each window is a Browser editor tab (`plugin:browser:browser`, `…~<id>`) with
+ * its page tabs inside (ui/index.html tab strip), saved under `win:<tab id>` so a closed window
+ * comes back with its pages.
  */
 (function () {
   "use strict";
@@ -11,6 +13,9 @@
   var HOMEPAGE_DEFAULT = "https://uefnducky.org";
   var HOMEPAGE_LEGACY = "https://duckduckgo.com";
   var HISTORY_MAX = 200;
+  var WIN_PREFIX = "win:";
+  /** Closed windows kept in the list; the oldest beyond this are forgotten. */
+  var CLOSED_MAX = 20;
 
   var host = window.__duckyPluginHost && window.__duckyPluginHost.forPlugin
     ? window.__duckyPluginHost.forPlugin(PLUGIN_ID)
@@ -139,19 +144,182 @@
     window.__uefnPanelPush = fan;
   }
 
-  // ponytail: header button opens the Browser tab directly; Settings is the gear in the toolbar.
+  /* ── Windows: the header button's list ─────────────────────────────────── */
+
+  var menuEl = null;
+
+  function setPref(key, value) {
+    var patch = {};
+    patch[key] = value;
+    setPrefs(patch);
+  }
+
+  /** Every window: the open ones and the saved ones, newest first. */
+  function browserWindows() {
+    var p = prefs();
+    var open = listTabIds();
+    var out = [];
+    Object.keys(p).forEach(function (k) {
+      if (k.indexOf(WIN_PREFIX) !== 0) return;
+      var tab = k.slice(WIN_PREFIX.length);
+      var v = p[k];
+      if (tab.indexOf(TAB_PREFIX) !== 0 || !v || !Array.isArray(v.tabs) || !v.tabs.length) return;
+      out.push({ tab: tab, tabs: v.tabs, active: v.active, at: +v.at || 0, open: open.indexOf(tab) >= 0 });
+    });
+    open.forEach(function (tab) {
+      if (!out.some(function (w) { return w.tab === tab; })) out.push({ tab: tab, tabs: [], at: Date.now(), open: true });
+    });
+    out.sort(function (a, b) { return (b.open - a.open) || (b.at - a.at); });
+    var closed = out.filter(function (w) { return !w.open; });
+    closed.slice(CLOSED_MAX).forEach(function (w) { setPref(WIN_PREFIX + w.tab, null); });
+    return out.filter(function (w) { return w.open || closed.indexOf(w) < CLOSED_MAX; });
+  }
+
+  function hostOf(url) {
+    try {
+      return new URL(url).hostname.replace(/^www\./, "");
+    } catch (_) {
+      return url || "";
+    }
+  }
+
+  function pageName(t) {
+    return (t && (t.title || hostOf(t.url))) || "New tab";
+  }
+
+  function instanceOf(tab) {
+    var i = tab.indexOf("~");
+    return i >= 0 ? tab.slice(i + 1) : "";
+  }
+
+  /** Open a window's editor tab under its own id (its page restores what it saved). */
+  function openWindow(tab) {
+    var inst = instanceOf(tab);
+    if (typeof window.__duckyOpenPluginUiTab === "function") {
+      window.__duckyOpenPluginUiTab(PLUGIN_ID, PANEL_ID, undefined, inst ? { instance: inst } : undefined);
+    } else {
+      openBrowser();
+    }
+  }
+
+  /** Show a window, on page tab `sub` when given. */
+  function showWindow(tab, sub) {
+    closeMenu();
+    if (listTabIds().indexOf(tab) >= 0) {
+      activateTab(tab);
+      if (sub && typeof window.__uefnPanelPush === "function") {
+        window.__uefnPanelPush({ type: "browser_tab_command", pane_id: tab + "::" + sub, action: "switch", tab: sub });
+      }
+      return;
+    }
+    var saved = prefs()[WIN_PREFIX + tab];
+    if (sub && saved) setPref(WIN_PREFIX + tab, Object.assign({}, saved, { active: sub }));
+    openWindow(tab);
+  }
+
+  function newWindow() {
+    closeMenu();
+    openWindow(TAB_PREFIX + "~" + Math.random().toString(36).slice(2, 8));
+  }
+
+  function menuRow(cls, text, onPick) {
+    var row = document.createElement("button");
+    row.type = "button";
+    row.className = "browser-win-row " + cls;
+    var label = document.createElement("span");
+    label.className = "browser-win-label";
+    label.textContent = text;
+    row.title = text;
+    row.appendChild(label);
+    row.addEventListener("click", function (e) {
+      e.stopPropagation();
+      onPick();
+    });
+    return row;
+  }
+
+  function openMenuAt(btn) {
+    closeMenu();
+    ensureSettingsCss();
+    var wins = browserWindows();
+    // menu-pop: the app cuts it out of the native pages under it.
+    menuEl = document.createElement("div");
+    menuEl.className = "menu-pop browser-win-menu no-drag";
+    menuEl.setAttribute("role", "menu");
+    wins.forEach(function (w, i) {
+      var active = w.tabs.filter(function (t) { return t.id === w.active; })[0] || w.tabs[0];
+      var name = w.tabs.length ? pageName(active) : "Browser";
+      var head = menuRow("browser-win-head" + (w.open ? " is-open" : ""), name, function () {
+        showWindow(w.tab, "");
+      });
+      head.setAttribute("data-win", w.tab);
+      var count = document.createElement("span");
+      count.className = "browser-win-count";
+      count.textContent = w.open ? (w.tabs.length > 1 ? w.tabs.length + " tabs" : "open") : "closed";
+      head.appendChild(count);
+      if (!w.open) {
+        var forget = document.createElement("span");
+        forget.className = "browser-win-forget";
+        forget.setAttribute("role", "button");
+        forget.setAttribute("aria-label", "Forget this window");
+        forget.textContent = "×";
+        forget.addEventListener("click", function (e) {
+          e.stopPropagation();
+          setPref(WIN_PREFIX + w.tab, null);
+          openMenuAt(btn);
+        });
+        head.appendChild(forget);
+      }
+      if (i) menuEl.appendChild(document.createElement("hr"));
+      menuEl.appendChild(head);
+      w.tabs.forEach(function (t) {
+        var row = menuRow("browser-win-page" + (t.id === w.active ? " is-active" : ""), pageName(t), function () {
+          showWindow(w.tab, t.id);
+        });
+        row.setAttribute("data-page", t.id);
+        menuEl.appendChild(row);
+      });
+    });
+    if (wins.length) menuEl.appendChild(document.createElement("hr"));
+    menuEl.appendChild(menuRow("browser-win-new", "+ New browser window", newWindow));
+    var r = btn.getBoundingClientRect();
+    menuEl.style.top = Math.round(r.bottom + 4) + "px";
+    menuEl.style.left = Math.round(Math.max(8, Math.min(r.left, window.innerWidth - 300))) + "px";
+    document.body.appendChild(menuEl);
+    setTimeout(function () {
+      document.addEventListener("mousedown", onMenuOutside, true);
+    }, 0);
+  }
+
+  function onMenuOutside(e) {
+    if (menuEl && !menuEl.contains(e.target) && !isBrowserHeaderBtn(e.target)) closeMenu();
+  }
+
+  function closeMenu() {
+    document.removeEventListener("mousedown", onMenuOutside, true);
+    if (menuEl) menuEl.remove();
+    menuEl = null;
+  }
+
+  // The header button drops down the windows (straight to the Browser when there is none);
+  // Settings is the gear in the toolbar.
   var passThrough = false;
   function onTriggerClick(e) {
-    if (passThrough || !isBrowserHeaderBtn(e.target)) return;
+    if (passThrough) return;
+    var btn = isBrowserHeaderBtn(e.target);
+    if (!btn) return;
     e.preventDefault();
     e.stopPropagation();
     e.stopImmediatePropagation();
     wrapPanelPush();
-    openBrowser();
+    if (menuEl) return closeMenu();
+    if (!browserWindows().length) return openBrowser();
+    openMenuAt(btn);
   }
 
   function onKey(e) {
     if (e.key !== "Escape") return;
+    if (menuEl) closeMenu();
     if (settingsEl || document.querySelector(".browser-settings-overlay")) forceCloseSettings();
   }
 
@@ -662,7 +830,25 @@
       ".browser-settings-btn.danger{border-color:rgba(255,100,100,.35);color:#ffb4b4;}" +
       ".browser-settings-status{min-height:16px;margin:8px 0 0;font-size:11px;color:var(--text-muted,#999);}" +
       ".browser-settings-foot{padding:10px 14px;border-top:1px solid var(--border-subtle, rgba(255,255,255,.08));" +
-      "display:flex;justify-content:flex-end;}";
+      "display:flex;justify-content:flex-end;}" +
+      ".browser-win-menu{position:fixed;z-index:200000;width:290px;max-height:min(70vh,520px);overflow:auto;padding:4px;" +
+      "background:var(--dropdown-bg, #1a1a1e);border:1px solid var(--border, rgba(255,255,255,.1));border-radius:8px;" +
+      "box-shadow:0 12px 32px rgba(0,0,0,.45);color:var(--text-primary,#ddd);}" +
+      ".browser-win-menu hr{border:none;border-top:1px solid var(--border-subtle, rgba(255,255,255,.08));margin:4px 2px;}" +
+      ".browser-win-row{display:flex;align-items:center;gap:8px;width:100%;padding:6px 8px;border:none;border-radius:5px;" +
+      "background:transparent;color:inherit;font:inherit;font-size:12px;text-align:left;cursor:pointer;}" +
+      ".browser-win-row:hover{background:var(--tab-hover, rgba(255,255,255,.07));}" +
+      ".browser-win-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}" +
+      ".browser-win-head{font-weight:600;}" +
+      ".browser-win-head::before{content:'';width:7px;height:7px;border-radius:50%;flex-shrink:0;" +
+      "background:var(--text-muted,#777);}" +
+      ".browser-win-head.is-open::before{background:var(--green, #6dcea0);}" +
+      ".browser-win-page{padding-left:23px;color:var(--text-muted,#aaa);}" +
+      ".browser-win-page.is-active{color:var(--text-primary,#ddd);}" +
+      ".browser-win-count{font-size:10px;font-weight:400;color:var(--text-muted,#888);}" +
+      ".browser-win-forget{padding:0 4px;border-radius:4px;color:var(--text-muted,#888);font-size:14px;line-height:1;}" +
+      ".browser-win-forget:hover{background:rgba(255,255,255,.1);color:var(--text-primary,#ddd);}" +
+      ".browser-win-new{color:var(--accent, #f5c451);}";
     document.head.appendChild(style);
   }
 
@@ -683,8 +869,10 @@
       }
     }
     if (!ours) return;
-    // ponytail: one Browser editor tab by design; closes the first match.
-    var btn = document.querySelector('[data-tab-id^="' + TAB_PREFIX + '"] .editor-tab-close-btn');
+    // The window that sent it names its own tab; an older page doesn't: the first Browser tab.
+    var tab = typeof d.tab === "string" && d.tab.indexOf(TAB_PREFIX) === 0 ? d.tab : "";
+    var btn = document.querySelector(
+      (tab ? '[data-tab-id="' + cssEscape(tab) + '"]' : '[data-tab-id^="' + TAB_PREFIX + '"]') + " .editor-tab-close-btn");
     if (btn) btn.click();
   }
 
@@ -697,6 +885,7 @@
   }
 
   function cleanup() {
+    closeMenu();
     closeSettings(); // also unmounts ChoiceDropdown + lifts UI cover
     document.removeEventListener("click", onTriggerClick, true);
     document.removeEventListener("keydown", onKey, true);
