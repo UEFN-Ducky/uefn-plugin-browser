@@ -16,16 +16,22 @@ plugin = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(plugin)
 
 
-def _host(monkeypatch, sites: list[str]) -> dict:
+def _host(monkeypatch, sites: list[str], locked: str = "") -> dict:
+    """*locked*: how the person's own Browser window shows their saved logins (a new app)."""
     seen: dict = {"rpc": [], "behind": [], "state": {"url": "https://old.example/", "title": "Old", "loading": False}}
+
+    def get_state(pid):
+        mine = {"locked": locked} if locked and "~privateagent" not in pid else {}
+        return {"ok": True, **seen["state"], **mine}
 
     def navigate(pid, url):
         seen["state"] = {"url": url, "title": "Home / X", "loading": False}
         return {"ok": True}
 
     overlay = types.SimpleNamespace(
-        pick_pane_id=lambda pane_id="", allow_fallback=True: "plugin:browser:browser::a1",
-        get_state=lambda pid: {"ok": True, **seen["state"]},
+        pick_pane_id=lambda pane_id="", allow_fallback=True: (
+            pane_id if "::" in pane_id else f"{pane_id or 'plugin:browser:browser'}::a1"),
+        get_state=get_state,
         navigate=navigate,
         normalize_url=lambda u: u,
         is_app_ui_url=lambda u: False,
@@ -42,7 +48,7 @@ def _host(monkeypatch, sites: list[str]) -> dict:
     ui_web.browser_overlay = overlay
     rpc = types.ModuleType("backend.panel.rpc")
     rpc.panel_rpc = lambda method, params, timeout=0: seen["rpc"].append((method, dict(params))) or {
-        "ok": True, "tab": "plugin:browser:browser"}
+        "ok": True, "tab": "plugin:browser:browser" + ("~" + params["instance"] if params.get("instance") else "")}
     for name, module in {
         "frontend": types.ModuleType("frontend"), "frontend.ui_web": ui_web,
         "frontend.ui_web.browser_overlay": overlay, "frontend.ui_web.tool_captures": captures,
@@ -63,6 +69,23 @@ def test_an_agents_page_opens_behind_and_shows_on_the_card(monkeypatch) -> None:
     assert view["title"] == "Home / X · x.com"
     assert view["media"] == ["C:\\caps\\browser_page_1.png"]
     assert view["open"] == {"panel": "browser", "label": "Open in Browser"}
+
+
+def test_locked_logins_open_the_page_privately_behind_the_persons_tab(monkeypatch) -> None:
+    seen = _host(monkeypatch, ["x.com"], locked="locked")
+    out = plugin.open_page("https://x.com/home", conv_id="c1", preview=True)
+    assert out["ok"] and out["pane_id"] == "plugin:browser:browser~privateagent::a1"
+    assert out["note"] == "The person's saved logins are locked, so this page is private."
+    assert [p.get("instance") for _, p in seen["rpc"]] == [None, "privateagent"]
+    assert all(p["background"] for _, p in seen["rpc"])  # never pulled in front of the person
+    assert out["chat_view"]["media"] == ["C:\\caps\\browser_page_1.png"]
+
+
+def test_open_logins_keep_the_persons_window(monkeypatch) -> None:
+    seen = _host(monkeypatch, ["x.com"])
+    out = plugin.open_page("https://x.com/home", conv_id="c1")
+    assert out["pane_id"] == "plugin:browser:browser::a1" and "note" not in out
+    assert len(seen["rpc"]) == 1
 
 
 def test_no_picture_of_a_site_agents_may_not_use(monkeypatch) -> None:

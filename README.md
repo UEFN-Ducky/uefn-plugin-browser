@@ -1,6 +1,6 @@
 # Web Browser
 
-Real Chromium browser tab inside UEFN Ducky — docs, dashboards, search, local dev servers, and AI-driven navigation via browser_* MCP tools. Workflows show a page with the **Open in Ducky browser** node. CDP/remote debugging is off by default so Cloudflare checks work; opt in only for chrome-devtools-mcp.
+Real Chromium browser tab inside UEFN Ducky — docs, dashboards, search, local dev servers, and AI-driven navigation via browser_* MCP tools. Workflows show a page with the **Open in Ducky browser** node. You stay signed in to your websites after a restart, each Ducky account on its own; agents use only the sites you allow.
 
 Desktop plugin for [UEFN-Ducky](https://github.com/UEFN-Ducky/UEFN-Ducky) (`browser`).
 Install or update from **Settings → Store** in the app — do not install from a zip by hand.
@@ -8,6 +8,23 @@ Install or update from **Settings → Store** in the app — do not install from
 ## What it saves
 
 Each Browser window's page tabs, the history (200 pages) and the sites the ad and tracker blocker is off for stay on this PC, sealed for the signed-in Ducky account (the app's plugin cache), and are never shared with a team. `ui/boot.js` is the only code that reads or saves them; the pages (`ui/index.html`) ask it. Homepage, search engine and the other settings are plain plugin prefs. Website logins belong to the app, not to this plugin.
+
+Logins are kept by default. In the Browser's settings the person can lock them with Windows Hello while Ducky is closed, or keep none at all; a private window (globe menu) keeps none beside a normal one. Pages unused for an hour give their memory back and load again on a click.
+
+## Which file does what
+
+| File | Part |
+|---|---|
+| `ui/index.html` | A Browser window's page: tab strip, toolbar, address bar |
+| `ui/place.js` | Where the native page sits, and putting back one that was hidden by mistake |
+| `ui/shield.js` | The ad and tracker button |
+| `ui/notices.js` | What the page area says: waiting, failed, locked, a downloaded program |
+| `ui/sleep.js` | Unloading pages nobody used for a while |
+| `ui/boot.js` | In Ducky's own window: the globe's menu, and everything that is saved |
+| `ui/settings.js`, `ui/settings_logins.js` | The settings window; its parts for logins and for agents |
+| `backend/__init__.py` | The agents' tools and the workflow node |
+
+The files of a page are plain scripts in one shared scope, loaded in the order `index.html` names them.
 
 `tests/fake_app.py` stands in for Ducky's window and saves by the app's own rules: a save the app would refuse fails the test.
 

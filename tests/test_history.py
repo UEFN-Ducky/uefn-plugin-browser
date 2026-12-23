@@ -96,27 +96,42 @@ def test_a_typed_address_is_not_swapped_for_an_old_page_of_that_site() -> None:
         assert _type_and_enter(app, "old") == "https://duckduckgo.com/?q=old"
 
 
-def test_clear_history_empties_the_saved_one_too() -> None:
+SHARED = "window.__duckyBrowserPlugin"
+
+
+def test_the_settings_read_and_clear_the_history_through_the_shared_door() -> None:
     with ducky() as app:
         _start(app)
-        app.page.evaluate("window.dispatchEvent(new CustomEvent('ducky:browser-settings'))")
-        app.page.wait_for_selector(".browser-settings-hist-url")
-        app.page.click("#bs-clear-history")
-        app.page.wait_for_function("document.querySelector('#bs-status').textContent === 'History cleared.'")
-        assert app.page.text_content("#bs-history") == "No history yet."
+        assert app.page.evaluate(f"{SHARED}.history.read().then(rows => rows.map(r => r.url))") == [HOME]
+        app.page.evaluate(f"{SHARED}.history.clear()")
         assert _rows(app) == []
+        assert app.page.evaluate(f"{SHARED}.history.read()") == []
 
 
-def test_history_that_cannot_be_cleared_is_said() -> None:
+def test_history_that_cannot_be_cleared_says_why() -> None:
     with ducky(refusals=True) as app:
         _start(app)
-        app.page.evaluate("window.dispatchEvent(new CustomEvent('ducky:browser-settings'))")
-        app.page.wait_for_selector(".browser-settings-hist-url")
         app.disk.refuse = "the disk is full"
-        app.page.click("#bs-clear-history")
-        app.page.wait_for_function("document.querySelector('#bs-status').textContent"
-                                   " === \"History couldn't be cleared: the disk is full\"")
-        assert app.page.query_selector(".browser-settings-hist-url")
+        assert app.page.evaluate(f"{SHARED}.history.clear().then(() => '', err => err.message)") == "the disk is full"
+        assert _rows(app) == [(HOME, "UEFNDUCKY")]
+
+
+def test_a_history_row_opens_its_address_in_a_new_page_tab() -> None:
+    with ducky() as app:
+        _start(app)
+        app.page.evaluate(f"{SHARED}.openAddress('https://a.com/')")
+        pushed = app.page.evaluate("window.__pushed.filter(e => e.type === 'browser_pane_new_window')")
+        assert pushed == [{"type": "browser_pane_new_window", "pane_id": MAIN, "url": "https://a.com/"}]
+        app.wait_saved(lambda: "https://a.com/" in app.loaded(), "the page tab")
+
+
+def test_pages_of_a_private_window_are_no_visits() -> None:
+    with ducky() as app:
+        _start(app)
+        app.push({"type": "browser_pane_state", "pane_id": f"{MAIN}~privateab12c::t1", "url": "https://bank.com/",
+                  "title": "Bank", "loading": False, "ready": True})
+        app.page.wait_for_timeout(2500)
+        assert app.disk.saves.count("history") == 0 and _rows(app) == [(HOME, "UEFNDUCKY")]
 
 
 def test_the_old_settings_with_the_last_address_go() -> None:
@@ -128,13 +143,14 @@ def test_the_old_settings_with_the_last_address_go() -> None:
 def test_changed_settings_reach_the_page_that_is_open() -> None:
     with ducky() as app:
         app.wait_strip(["*UEFNDUCKY"])
-        app.page.evaluate("window.dispatchEvent(new CustomEvent('ducky:browser-settings'))")
-        app.page.fill("#bs-home", "https://start.com")
-        app.page.click("#bs-save")
+        app.page.evaluate("window.__duckyPluginHost.forPlugin('browser').prefs.set({homepage: 'https://start.com'})")
         app.wait_saved(lambda: app.saved("prefs").get("homepage") == "https://start.com")
         app.page.wait_for_timeout(200)
         app.tab().click("#home")
         app.wait_strip(["*START"])
+
+
+SETTINGS = {"logins", "keepSession", "sleepAfter", "lockOffered", "homepage", "searchEngine", "searchCustom"}
 
 
 def test_the_prefs_hold_plain_settings_only() -> None:
@@ -142,6 +158,12 @@ def test_the_prefs_hold_plain_settings_only() -> None:
     page = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
     assert set(re.findall(r'"prefs\.set", \{ id(?:: "(\w+)")?', page)) == {"homepage", ""}
     assert re.findall(r'"prefs\.set", \{ id,(.*?)\}', page) == [" value: null "]
-    boot = (ROOT / "ui" / "boot.js").read_text(encoding="utf-8")
-    kept = set(re.findall(r"(\w+): ", " ".join(re.findall(r"setPrefs\(\{(.*?)\}\)", boot, re.S))))
-    assert kept == {"homepage", "searchEngine", "searchCustom", "keepLogins", "enableCdp"}
+    for name in ("boot.js", "settings.js"):
+        script = ROOT / "ui" / name
+        if not script.exists():
+            continue
+        text = script.read_text(encoding="utf-8")
+        kept = set(re.findall(r"(\w+): ", " ".join(re.findall(r"setPrefs\(\{(.*?)\}\)", text, re.S))))
+        assert kept <= SETTINGS, f"{name} sets {sorted(kept - SETTINGS)}"
+    # The windows' script keeps no settings of its own: they are the settings window's.
+    assert "setPrefs" not in (ROOT / "ui" / "boot.js").read_text(encoding="utf-8")

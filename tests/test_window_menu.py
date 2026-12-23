@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import re
+
 from fake_app import MAIN, ducky
 
+PRIVATE = re.compile(rf"^{re.escape(MAIN)}~private[a-z0-9]{{5}}$")
+ASK = "msg => parent.postMessage(Object.assign({channel: 'browser-plugin-boot'}, msg), '*')"
+LATER = "const now = Date.now; Date.now = () => now() + 61000"  # a minute on, for this script's clock
 OPEN = f"{MAIN}~open1"
 GONE = f"{MAIN}~gone1"
 SAVED = {"windows": {"v": 1, "windows": {
@@ -78,3 +83,104 @@ def test_windows_that_cannot_be_read_yet_are_said_not_dropped() -> None:
         app.disk.locked = False
         app.page.click(".plugin-header-btn")
         assert _texts(app, ".browser-win-head") == ["Aclosed×", "c.comclosed×"]
+
+
+def test_a_private_window_opens_beside_the_others_and_leaves_nothing_behind() -> None:
+    with ducky(saved=SAVED, tabs=(OPEN,)) as app:
+        app.wait_strip(["*A", "B"], OPEN)
+        page = app.page
+        page.click(".plugin-header-btn")
+        assert _texts(app, ".browser-win-new, .browser-win-private") == ["+ New browser window", "+ New private window"]
+
+        page.click(".browser-win-private")
+        private = page.evaluate("window.__opened")[-1]
+        assert PRIVATE.match(private) and _menu_closed(app)
+        app.wait_strip(["*UEFNDUCKY"], private)
+        app.go("a.com", private)
+        app.wait_strip(["*A"], private)
+        page.wait_for_timeout(2600)  # past the pauses before a save
+        assert private not in app.saved("windows").get("windows", {})
+        assert app.disk.saves.count("history") == 0
+
+        # Listed while it is open, by its own name, and never among the closed ones.
+        page.click(".plugin-header-btn")
+        assert _texts(app, ".browser-win-head") == ["Private windowopen", "A2 tabs", "c.comclosed×"]
+        page.keyboard.press("Escape")
+        page.click(f'[data-tab-id="{private}"] .editor-tab-close-btn')
+        page.click(".plugin-header-btn")
+        assert _texts(app, ".browser-win-head") == ["A2 tabs", "c.comclosed×"]
+        assert private not in app.saved("windows").get("windows", {})
+
+
+def test_a_page_can_ask_for_a_private_window_and_for_the_settings() -> None:
+    with ducky() as app:
+        app.wait_strip(["*UEFNDUCKY"])
+        app.wait_scripts()
+        page = app.page
+        # Without the settings script nothing happens, and nothing breaks.
+        page.evaluate("delete window.__duckyBrowserPlugin.openSettings")
+        app.tab().evaluate(ASK, {"type": "settings", "section": "logins"})
+        # In braces: Playwright calls a function that an expression gives back.
+        page.evaluate("() => { window.__settings = [];"
+                      " window.__duckyBrowserPlugin.openSettings = (s) => window.__settings.push(s); }")
+        app.tab().evaluate(ASK, {"type": "settings", "section": "logins"})
+        page.wait_for_function("window.__settings && window.__settings.length === 1")
+        assert page.evaluate("window.__settings") == ["logins"]
+
+        app.tab().evaluate(ASK, {"type": "private-window"})
+        page.wait_for_function("window.__opened.length === 1")
+        assert PRIVATE.match(page.evaluate("window.__opened")[0])
+
+        # Each is answered: a page that waits for it shows an error after a while.
+        said = "(type) => askBoot(type).then(() => 'done', (err) => err.message)"
+        assert app.tab().evaluate(said, "private-window") == "done"
+        assert app.tab().evaluate(said, "settings") == "done"
+        page.evaluate("delete window.__duckyBrowserPlugin.openSettings")
+        assert app.tab().evaluate(said, "settings") == "Settings aren't ready yet."
+
+
+def test_a_page_from_the_history_opens_in_a_window_that_is_open_never_a_private_one() -> None:
+    private, other = f"{MAIN}~private1", f"{MAIN}~open1"
+    with ducky(tabs=(private, other)) as app:
+        app.wait_strip(["*UEFNDUCKY"], private)
+        app.wait_strip(["*UEFNDUCKY"], other)
+        app.page.evaluate("window.__duckyBrowserPlugin.openAddress('https://a.com')")
+        app.wait_strip(["UEFNDUCKY", "*A"], other)
+        assert app.strip(private) == ["*UEFNDUCKY"]
+
+
+def _hover_globe(app) -> None:
+    app.page.mouse.move(1200, 600)  # beside the Browser's frame: into it, headless Edge says nothing of leaving
+    app.page.hover(".plugin-header-btn")
+
+
+def test_the_pointer_on_the_globe_warms_the_browser_once_a_minute() -> None:
+    with ducky(api={"browser_pane_command": {"ok": True, "warm": True}}) as app:
+        app.wait_strip(["*UEFNDUCKY"])
+        page = app.page
+        _hover_globe(app)
+        _hover_globe(app)
+        page.click(".plugin-header-btn")
+        page.wait_for_selector(".browser-win-menu")
+        page.wait_for_timeout(200)
+        assert app.asked("browser_pane_command") == [["", "warm"]]
+
+        page.keyboard.press("Escape")
+        page.evaluate(LATER)
+        _hover_globe(app)
+        page.wait_for_function("window.__api.length === 2")
+        assert app.asked("browser_pane_command") == [["", "warm"], ["", "warm"]]
+
+
+def test_an_app_that_does_not_know_warm_is_not_asked_again() -> None:
+    with ducky(api={"browser_pane_command": {"ok": False, "error": "unknown command"}}) as app:
+        app.wait_strip(["*UEFNDUCKY"])
+        page = app.page
+        _hover_globe(app)
+        page.wait_for_function("window.__api.length === 1")
+        page.evaluate(LATER)
+        _hover_globe(app)
+        page.click(".plugin-header-btn")
+        page.wait_for_selector(".browser-win-menu")
+        page.wait_for_timeout(200)
+        assert app.asked("browser_pane_command") == [["", "warm"]]

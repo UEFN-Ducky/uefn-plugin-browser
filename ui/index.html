@@ -355,12 +355,22 @@
     font-size: 11px;
     color: var(--insecure);
   }
-  #shield { position: relative; color: #4ade80; }
-  #shield.off { color: inherit; opacity: 0.55; }
-  #toolbar #shield[hidden] { display: none; }
-  #shield-count { position: absolute; top: 0; right: -2px; min-width: 14px; padding: 0 3px; border-radius: 7px;
-    background: #166534; color: #fff; font-size: 9px; line-height: 14px; text-align: center; pointer-events: none; }
-  #shield-count:empty, #shield.off #shield-count { display: none; }
+  /* A private window looks a little different, so it is never taken for the normal one. */
+  #app.is-private { --toolbar-bg: #1f1a2b; }
+  #private-label {
+    flex: 0 0 auto;
+    margin-right: 4px;
+    padding: 2px 8px;
+    border-radius: 10px;
+    background: rgba(167, 139, 250, 0.18);
+    color: #c4b5fd;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: default;
+  }
+  #private-label.small { padding: 1px 6px; font-size: 9px; font-weight: 500; }
+  #private-label[hidden] { display: none; }
+  .si-refused { margin: 0; font-size: 11px; line-height: 1.4; color: var(--insecure); }
 </style>
 </head>
 <body>
@@ -372,6 +382,7 @@
     <span id="savenote" role="status"></span>
   </div>
   <div id="toolbar">
+    <span id="private-label" hidden>Private</span>
     <button id="back" title="Back" aria-label="Go back" disabled>
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg>
     </button>
@@ -431,8 +442,8 @@ const SUGGEST_MAX = 8;
 let homepage = HOMEPAGE_DEFAULT;
 let searchEngine = "duckduckgo";
 let searchCustom = "";
-/** Sites the ad and tracker blocker is off for (the shield button); ui/boot.js keeps them. */
-let shieldOff = [];
+/** The plugin's prefs as loadPrefs last read them. */
+let settings = {};
 let historyCache = [];
 let suggestItems = [];
 let suggestIndex = -1;
@@ -443,7 +454,8 @@ let hostHoles = false;
 let suppressBlurNav = false;
 
 const pending = new Map();
-window.addEventListener("message", (ev) => {
+/** Listened to only once every script is in (the last one): an event may use any of them. */
+function onMessage(ev) {
   const d = ev.data;
   if (d && d.channel === BOOT) return onBootMessage(d);
   if (!d || d.channel !== CHANNEL) return;
@@ -457,20 +469,26 @@ window.addEventListener("message", (ev) => {
   const push = d.event;
   if (!push) return;
   if (push.type === "browser_pane_state") onPaneState(push);
-  else if (push.type === "browser_pane_new_window" && push.url) openTab(push.url);
+  else if (push.type === "browser_pane_new_window") onNewWindow(push);
+  else if (push.type === "browser_pane_close_window") onCloseWindow(push);
+  else if (push.type === "browser_pane_download") noteDownload(push);
   else if (push.type === "browser_tab_command") onTabCommand(push);
   else if (push.type === "browser_pane_snapshot") showSnapshot(push.data || "");
-  else if (push.type === "panel.visibility") panelVisible = push.visible !== false;
-});
+}
 
 /* ── Page tabs: each is its own native pane, `<this tab>::<id>` on the host ── */
 
 const TAB_ID = /^[A-Za-z0-9_-]{1,24}$/;
-const tabs = []; // { id, url, title, loading, asleep: no native page yet (restored, not shown) }
+// { id, url, title, loading, asleep: no native page yet (restored, not shown),
+//   popup: a page's own window (a sign-in), opener: the tab that opened it }
+const tabs = [];
 let activeTab = "";
 /** This Browser window's own editor tab id (`plugin:browser:browser`, `…~<id>`): what its
  *  page tabs are saved under, so the globe's list, a reopen and a restart bring them back. */
 let myTab = "";
+/** A private window (`…~private<id>`): nothing of it is saved, its logins end with it. */
+let isPrivate = false;
+const PRIVATE_TAB = /~private[a-z0-9]{0,5}$/;
 /** The saved pages were read. Until then this window saves nothing: the homepage it opened
  *  meanwhile (`filler`) would take their place. */
 let restored = false;
@@ -484,6 +502,24 @@ let startNo = 0;
 
 function newTabId() {
   return "t" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+}
+
+function setMyTab(id) {
+  myTab = id;
+  isPrivate = PRIVATE_TAB.test(myTab);
+  paintPrivate();
+}
+
+/** The label at the start of the toolbar: a private window, or pages private by choice. */
+function paintPrivate() {
+  const label = els.privateLabel;
+  const chosen = !isPrivate && settings.logins === "private";
+  els.app.classList.toggle("is-private", isPrivate);
+  label.hidden = !isPrivate && !chosen;
+  label.classList.toggle("small", chosen);
+  label.title = chosen
+    ? "Logins aren't kept: Browser settings, Logins"
+    : "Private window: no logins, history or tabs are kept after it closes.";
 }
 
 function subOf(paneId) {
@@ -544,11 +580,14 @@ function renderTabs() {
 
 /** Tell ui/boot.js what is open here, to save it. No page left: it forgets this window. */
 function saveWindow() {
-  if (!myTab || !restored) return;
+  if (!myTab || !restored || isPrivate) return;
   for (const t of tabs) if (/^https?:/i.test(t.url) && t.url.length <= LINK_MAX) t.link = t.url;
-  const pages = tabs.filter((t) => t.link);
+  // A sign-in window closes itself: after a restart it would only ask again.
+  const pages = tabs.filter((t) => t.link && !t.popup);
+  const shown = tabById(activeTab);
+  const active = shown && shown.popup ? shown.opener : activeTab;
   const value = pages.length
-    ? { tabs: pages.map((t) => ({ id: t.id, url: t.link, title: String(t.title || "").slice(0, 200) })), active: activeTab }
+    ? { tabs: pages.map((t) => ({ id: t.id, url: t.link, title: String(t.title || "").slice(0, 200) })), active }
     : null;
   const said = JSON.stringify(value);
   if (said === lastSaid) return;
@@ -630,7 +669,8 @@ function restoreTabs(saved, panes) {
 /** This window's saved pages (null: none). The sites the blocker is off for come along and go
  *  to the launcher before a page opens: it forgets them when Ducky closes. */
 async function loadSaved() {
-  const { window: saved, shield } = await askBoot("load", { tab: myTab });
+  // A private window has no saved pages to ask for; the shield list it still needs.
+  const { window: saved, shield } = await askBoot("load", isPrivate ? {} : { tab: myTab });
   setShield(shield);
   await sendShield();
   return saved;
@@ -675,8 +715,8 @@ function activateTab(id) {
   showSnapshot("");
   renderTabs();
   paintTab(t);
-  lastRectKey = "";
-  reportBounds();
+  noteShown(t);
+  placeAgain();
 }
 
 function openTab(url, id) {
@@ -688,9 +728,31 @@ function openTab(url, id) {
   const target = url ? toNavigable(url) : homepage;
   tabs.push({ id: tid, url: target, title: "", loading: true, asleep: true });
   activateTab(tid);
-  lastRectKey = "";
-  reportBounds();
+  placeAgain();
   return tid;
+}
+
+/** A page opened a window. One the app already made (`adopted`, a sign-in) is shown as it is:
+ *  opening its address again would start the sign-in over, without the page that asked. */
+function onNewWindow(ev) {
+  const id = subOf(ev.adopted || "");
+  if (!ev.adopted) return ev.url ? openTab(ev.url) : undefined;
+  if (!TAB_ID.test(id)) return;
+  if (!tabById(id)) {
+    tabs.push({ id, url: String(ev.url || ""), title: "", loading: true, popup: true, opener: subOf(ev.pane_id) });
+  }
+  activateTab(id);
+}
+
+/** A page closed its own window (the sign-in is done). */
+function onCloseWindow(ev) {
+  const t = tabById(subOf(ev.pane_id));
+  if (t && t.popup) closeTab(t.id);
+}
+
+/** The tab that is asked about once a page is there: the app then makes popups our tabs. */
+function askAdopt() {
+  callTab("browser.command", { command: "can_adopt" }).catch(() => {});
 }
 
 /** Make a page tab's native page: a new tab, or a restored one the first time it is shown. */
@@ -703,27 +765,25 @@ function loadTab(t) {
       // An app before `browser.tabs` named the tab: the page's pane id does.
       const pid = state && typeof state.pane_id === "string" ? state.pane_id : "";
       if (!myTab && pid.includes("::")) {
-        myTab = pid.slice(0, pid.indexOf("::"));
+        setMyTab(pid.slice(0, pid.indexOf("::")));
         restoreLater();
       }
       if (state) onPaneState(Object.assign({}, state, { pane_id: pid || "::" + t.id }));
     })
     .catch((err) => {
-      if (t.id !== activeTab) return;
-      els.notice.textContent = String(err && err.message ? err.message : err);
-      els.notice.classList.add("failed");
-      els.notice.classList.remove("hidden");
+      if (t.id === activeTab) showProblem(String(err && err.message ? err.message : err));
     });
 }
 
 function closeTab(id) {
   const i = tabs.findIndex((t) => t.id === id);
   if (i < 0) return;
-  tabs.splice(i, 1);
+  const [gone] = tabs.splice(i, 1);
   call("browser.close", { tab: id }).catch(() => {});
   if (activeTab === id) {
     activeTab = "";
-    const next = tabs[i] || tabs[i - 1];
+    // A popup's page is where the person was before it.
+    const next = (gone.popup && tabById(gone.opener)) || tabs[i] || tabs[i - 1];
     if (next) return activateTab(next.id);
     renderTabs(); // forgets the window, before its editor tab is gone
     // Last page closed: shell.boot (ui/boot.js) closes the Browser editor tab.
@@ -792,6 +852,7 @@ const els = {
   progress: document.getElementById("progress"),
   content: document.getElementById("content"),
   notice: document.getElementById("notice"),
+  privateLabel: document.getElementById("private-label"),
 };
 
 let currentUrl = "";
@@ -805,8 +866,7 @@ function setUiCover(on) {
   uiCovered = !!on;
   // An app that cuts popups out of the page gets the bubble as a hole (reportBounds) instead.
   if (!hostHoles) call("browser.ui_cover", { cover: uiCovered }).catch(() => {});
-  lastRectKey = "";
-  reportBounds();
+  placeAgain();
 }
 
 function securityFor(url, connection) {
@@ -893,6 +953,7 @@ function openSiteInfo() {
         '<div class="si-section"><h3>Cookies</h3>' +
         '<div class="si-row"><span>In use</span><strong id="si-cc"></strong></div>' +
         '<div class="si-cookies" id="si-cookies"></div></div>' +
+        '<div class="si-section" id="si-refused" hidden><p class="si-refused"></p></div>' +
         '<div class="si-actions">' +
         '<button type="button" class="si-btn" id="si-settings">Site settings</button>' +
         '<button type="button" class="si-btn" id="si-done">Done</button></div>';
@@ -902,6 +963,11 @@ function openSiteInfo() {
       els.siteInfo.querySelector("#si-host").textContent = host;
       els.siteInfo.querySelector("#si-cert").textContent = site.certificate || "—";
       els.siteInfo.querySelector("#si-cc").textContent = String(site.cookie_count ?? cookies.length);
+      const refused = refusedSentence((tabById(activeTab) || {}).state);
+      if (refused) {
+        els.siteInfo.querySelector("#si-refused").hidden = false;
+        els.siteInfo.querySelector(".si-refused").textContent = refused;
+      }
 
       const cookieBox = els.siteInfo.querySelector("#si-cookies");
       if (!cookies.length) {
@@ -942,6 +1008,13 @@ function openSiteInfo() {
     });
 }
 
+/** What the page asked for and didn't get because it wasn't on screen, or "". */
+function refusedSentence(state) {
+  const r = state && state.refused;
+  const what = Array.isArray(r) ? r.filter((x) => typeof x === "string" && x).join(", ") : typeof r === "string" ? r : "";
+  return what ? `This page asked for: ${what}. Refused, because it wasn't on screen.` : "";
+}
+
 function onPaneState(s) {
   const t = tabById(subOf(s.pane_id));
   if (!t) return;
@@ -964,54 +1037,13 @@ function paintTab(t) {
   els.reloadIcon.style.display = loading ? "none" : "";
   els.stopIcon.style.display = loading ? "" : "none";
   els.reload.title = loading ? "Stop" : "Reload";
-  paintShield(s.blocked);
+  paintShield(t.state || {});
   if (s.connection) lastConnection = s.connection;
   if (!urlFocused) {
     els.url.value = currentUrl;
     paintSecurity(currentUrl, s.connection);
   }
-  if (s.failed) {
-    els.notice.textContent = s.failed;
-    els.notice.classList.add("failed");
-    els.notice.classList.remove("hidden");
-  } else {
-    els.notice.classList.remove("failed");
-    if (s.ready) els.notice.classList.add("hidden");
-  }
-}
-
-/** The site of the page on screen, as the shield list keeps it (no `www.`), or "". */
-function shieldSite() {
-  try {
-    const u = new URL(currentUrl);
-    return /^https?:$/.test(u.protocol) ? u.hostname.replace(/^www\./, "").toLowerCase() : "";
-  } catch (_) {
-    return "";
-  }
-}
-
-function paintShield(blocked) {
-  const site = shieldSite();
-  const off = !!site && shieldOff.includes(site);
-  // An app without the blocker sends no count: no button that does nothing.
-  els.shield.hidden = typeof blocked !== "number";
-  els.shield.classList.toggle("off", off);
-  els.shield.disabled = !site;
-  els.shieldCount.textContent = blocked > 0 ? String(blocked > 99 ? "99+" : blocked) : "";
-  els.shield.title = !site ? "Ad and tracker blocking"
-    : off ? `Ads and trackers allowed on ${site}. Click to block them again.`
-    : `${blocked > 0 ? blocked : "No"} ads and trackers blocked on this page. Click if ${site} doesn't work right.`;
-}
-
-/** Tell the launcher which sites the blocker is off for. */
-function sendShield() {
-  return callTab("browser.command", { command: "shield", off: shieldOff }).catch(() => {});
-}
-
-function setShield(off) {
-  shieldOff = (Array.isArray(off) ? off : []).filter((h) => typeof h === "string");
-  const t = tabById(activeTab);
-  if (t && t.state) paintShield(t.state.blocked);
+  paintNotice(t);
 }
 
 function refreshHistoryCache() {
@@ -1140,19 +1172,10 @@ function navigateTo(url) {
   paintSecurity(target);
   callTab("browser.navigate", { url: target })
     .then((res) => {
-      if (res && res.ok === false) {
-        els.notice.textContent = res.error || "Navigation failed";
-        els.notice.classList.add("failed");
-        els.notice.classList.remove("hidden");
-      }
+      if (res && res.ok === false) showProblem(res.error || "Navigation failed");
     })
-    .catch((err) => {
-      els.notice.textContent = String(err && err.message ? err.message : err);
-      els.notice.classList.add("failed");
-      els.notice.classList.remove("hidden");
-    });
-  lastRectKey = "";
-  reportBounds();
+    .catch((err) => showProblem(String(err && err.message ? err.message : err)));
+  placeAgain();
 }
 
 els.back.addEventListener("click", () => callTab("browser.command", { command: "back" }).catch(() => {}));
@@ -1162,18 +1185,6 @@ els.reload.addEventListener("click", () =>
 );
 document.getElementById("newtab").addEventListener("click", () => openTab(homepage));
 els.home.addEventListener("click", () => navigateTo(homepage));
-els.shield.addEventListener("click", async () => {
-  const site = shieldSite();
-  if (!site) return;
-  const off = !shieldOff.includes(site);
-  shieldOff = off ? [...shieldOff, site] : shieldOff.filter((h) => h !== site);
-  askBoot("shield", { site, off })
-    .then(sendShield) // the whole saved list, with what other Browser windows turned off
-    .catch((err) => note("This choice couldn't be saved: " + err.message));
-  await sendShield();
-  paintShield(0);
-  callTab("browser.command", { command: "reload" }).catch(() => {});
-});
 els.settings.addEventListener("click", () => {
   closeSuggest();
   closeSiteInfo();
@@ -1184,22 +1195,22 @@ els.sec.addEventListener("click", () => {
   else openSiteInfo();
 });
 
+let leavingUrl = 0;
 els.url.addEventListener("focus", () => {
+  clearTimeout(leavingUrl); // back in it already: what is typed there stays
   urlFocused = true;
   // Drop the native pane immediately so WebView2 cannot yank focus mid-edit.
-  lastRectKey = "";
-  reportBounds();
+  placeAgain();
   els.url.select();
   if (historyCache.length) openSuggestFor(els.url.value);
   refreshHistoryCache().then(() => { if (urlFocused) openSuggestFor(els.url.value); });
 });
 els.url.addEventListener("blur", () => {
-  setTimeout(() => {
+  leavingUrl = setTimeout(() => {
     if (suppressBlurNav) {
       suppressBlurNav = false;
       urlFocused = false;
-      lastRectKey = "";
-      reportBounds();
+      placeAgain();
       return;
     }
     urlFocused = false;
@@ -1207,8 +1218,7 @@ els.url.addEventListener("blur", () => {
     els.url.value = currentUrl;
     paintSecurity(currentUrl, lastConnection);
     // Restore the page under the toolbar; leave focus on the chrome, not the page.
-    lastRectKey = "";
-    reportBounds();
+    placeAgain();
     try {
       els.home.focus({ preventScroll: true });
       els.home.blur();
@@ -1271,90 +1281,6 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
-let lastRectKey = "";
-
-/** The address bar's list and the site-info bubble, where they are open over the page. */
-function popupHoles() {
-  return [suggestOpen && els.suggest, siteInfoOpen && els.siteInfo]
-    .filter(Boolean)
-    .map((el) => el.getBoundingClientRect())
-    .filter((b) => b.width > 0 && b.height > 0)
-    .map((b) => ({ x: b.x, y: b.y, width: b.width, height: b.height }));
-}
-
-function reportBounds() {
-  if (!activeTab) return;
-  const r = els.content.getBoundingClientRect();
-  // The native page draws over HTML. An app that cuts holes keeps the page up and shows the
-  // address bar's list and the site-info bubble through holes (Dec 11 2026: focusing the
-  // address bar blanked the whole page). An older app: hide the page while they are open, or
-  // it sits on top of the suggestions and steals their clicks.
-  const visible = hostHoles || (!siteInfoOpen && !urlFocused);
-  const holes = hostHoles ? popupHoles() : [];
-  const key = activeTab + "," + [r.x, r.y, r.width, r.height, visible ? 1 : 0, ...holes.flatMap((h) => [h.x, h.y, h.width, h.height])]
-    .map((n) => Math.round(n * 10)).join(",");
-  if (key === lastRectKey) return;
-  // Only lock the key after a successful pin — a failed first call used to
-  // permanently skip retries at the same size (YouTube in URL, black content).
-  lastRectKey = key;
-  callTab("browser.bounds", {
-    x: r.x,
-    y: r.y,
-    width: r.width,
-    height: r.height,
-    visible,
-    holes,
-  })
-    .then((res) => {
-      if (!res || res.ok === false) lastRectKey = "";
-      else if (res.holes === true && !hostHoles) {
-        hostHoles = true;
-        lastRectKey = "";
-        reportBounds();
-      }
-    })
-    .catch(() => {
-      lastRectKey = "";
-    });
-}
-new ResizeObserver(reportBounds).observe(els.content);
-window.addEventListener("resize", reportBounds);
-setInterval(reportBounds, 250);
-
-/* ── The app hid the page and nothing puts it back ── */
-
-// Hides the app undoes itself: Ducky UI over the page, a cover, this tab off screen, another
-// page shown in its place.
-const OWN_HIDES = /^(covered_by|ui_cover|panel_hidden|tab_off_screen|another pane shown)/;
-const HEAL_EVERY_MS = 2000;
-let panelVisible = true;
-let lastHeal = 0;
-
-function hiddenByMistake(state) {
-  return !!state && state.ok !== false && state.visible === false && !OWN_HIDES.test(String(state.hidden_why || ""));
-}
-
-/** Dec 10 2026: another plugin panel showing (a title-bar plugin menu too) or a crashed helper
- * process hid the page, and the app pinned it again only a minute later: a blank Browser tab.
- * Asking for the tab again (no url: nothing navigates) makes the app pin it now. */
-function healHiddenPage() {
-  const tab = activeTab;
-  if (!tab || !panelVisible || siteInfoOpen || urlFocused || document.hidden) return;
-  const r = els.content.getBoundingClientRect();
-  if (r.width <= 2 || r.height <= 2) return;
-  call("browser.state", { tab })
-    .then((state) => {
-      if (tab !== activeTab || !panelVisible || !hiddenByMistake(state)) return;
-      if (Date.now() - lastHeal < HEAL_EVERY_MS) return;
-      lastHeal = Date.now();
-      lastRectKey = "";
-      reportBounds();
-      return call("browser.open", { tab, url: "" });
-    })
-    .catch(() => {});
-}
-setInterval(healHiddenPage, HEAL_EVERY_MS);
-
 async function loadPrefs() {
   let prefs;
   try {
@@ -1362,6 +1288,8 @@ async function loadPrefs() {
   } catch (_) {
     return; // no answer: what is set stays
   }
+  settings = prefs;
+  paintPrivate();
   const text = (id) => (typeof prefs[id] === "string" ? prefs[id].trim() : "");
   homepage = text("homepage").replace(/\/+$/, "") || HOMEPAGE_DEFAULT;
   // Ship moved off DuckDuckGo — rewrite the old default once so Home isn't stuck.
@@ -1377,6 +1305,8 @@ async function loadPrefs() {
   }
 }
 
+let adoptAsked = false;
+
 async function boot(attempt, since = Date.now(), start = ++startNo) {
   try {
     closeSuggest();
@@ -1387,7 +1317,7 @@ async function boot(attempt, since = Date.now(), start = ++startNo) {
     // Reload / remount: reattach to the page tabs still open on the host.
     const open = await call("browser.tabs", {});
     if (open && open.ok === false) throw new Error(open.error || "browser panes unavailable");
-    if (open && typeof open.tab === "string" && open.tab) myTab = open.tab;
+    if (open && typeof open.tab === "string" && open.tab) setMyTab(open.tab);
     const panes = ((open && open.panes) || []).filter((p) => TAB_ID.test(subOf(p.pane_id)));
     panes.sort((a, b) => (subOf(a.pane_id) < subOf(b.pane_id) ? -1 : 1));
     if (!restored) {
@@ -1418,27 +1348,35 @@ async function boot(attempt, since = Date.now(), start = ++startNo) {
       }
       if (why && myTab) restoreLater();
     }
+    if (!adoptAsked && activeTab) {
+      adoptAsked = true;
+      askAdopt();
+    }
     // Second tick after layout — first rect is often 0×0 and left the pane invisible.
     requestAnimationFrame(() => {
-      lastRectKey = "";
-      reportBounds();
-      setTimeout(() => {
-        lastRectKey = "";
-        reportBounds();
-      }, 100);
+      placeAgain();
+      setTimeout(placeAgain, 100);
     });
   } catch (err) {
     if (start !== startNo) return;
     if (attempt < 20) {
       setTimeout(() => boot(attempt + 1, since, start), 500);
+    } else if (!/Windows/i.test(navigator.userAgent)) {
+      showProblem("The Browser tab works on Windows only for now.");
     } else {
-      els.notice.textContent =
-        "Browser pane unavailable — update UEFN Ducky to a build with native browser panes. (" +
-        (err && err.message ? err.message : "no bridge") + ")";
-      els.notice.classList.remove("hidden");
+      showProblem("Browser pane unavailable — update UEFN Ducky to a build with native browser panes. (" +
+        (err && err.message ? err.message : "no bridge") + ")");
     }
   }
 }
+</script>
+<script src="place.js"></script>
+<script src="shield.js"></script>
+<script src="notices.js"></script>
+<script src="sleep.js"></script>
+<script>
+"use strict";
+window.addEventListener("message", onMessage);
 boot(0);
 </script>
 </body>

@@ -57,6 +57,6 @@ def test_a_page_hidden_by_mistake_is_asked_for_again() -> None:
         page.wait_for_timeout(4500)
         assert page.evaluate(ASKED) == 0 and page.evaluate(HEALS) == 0
 
-        # Back on screen and still hidden for no reason: put back.
+        # Back on screen and still hidden for no reason: put back at once, not at the next tick.
         _panel_visible(app, True)
-        page.wait_for_function(f"{HEALS} >= 1")
+        page.wait_for_function(f"{HEALS} >= 1", timeout=1000)

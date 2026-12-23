@@ -32,8 +32,11 @@ WINDOW = r"""<!doctype html><meta charset="utf-8"><body>
 <div id="strip"></div>
 <script>
 "use strict";
-const { wid, tabs, prefs, account, holes, bootAfter, slow } = START;
+const { wid, tabs, prefs, account, holes, bootAfter, slow, boots, api, answers } = START;
 window.__calls = [];      // what the Browser's pages asked for since this start
+window.__api = [];        // app methods the plugin's scripts called, [name, ...arguments]
+window.__apiAnswers = api;   // what window.pywebview.api.<name>() answers, by name
+window.__answers = answers;  // what a page's call gets instead of the usual, by method
 window.__opened = [];     // editor tabs opened
 window.__activated = [];  // editor tabs brought to the front
 window.__pushed = [];     // events of the app's push bus
@@ -57,18 +60,23 @@ window.__duckyPluginHost = { forPlugin: () => ({ prefs: {
   },
 } }) };
 const later = () => new Promise((done) => setTimeout(done, slow));
-window.pywebview = { api: {
+const usual = {
   get_listener_status: async () => ({ ok: true }),
   plugin_cache_get: async (plugin, key) => { await later(); return __disk("get", key); },
   plugin_cache_set: async (plugin, key, data) => { await later(); return __disk("set", key, data); },
   browser_pane_list: async () => ({ ok: true, panes: [...panes.values()] }),
-} };
+};
+// A method this app doesn't have is undefined, as in the real one.
+window.pywebview = { api: new Proxy(usual, { get: (own, name) => !(name in window.__apiAnswers) ? own[name] : async (...args) => {
+  window.__api.push([name, ...args]);
+  return window.__apiAnswers[name];
+} }) };
 
 const frames = () => [...document.querySelectorAll("iframe")];
 window.__uefnPanelPush = (ev) => {
   window.__pushed.push(ev);
   if (ev.type === "duckyos_account_changed") localStorage.setItem("uefn-plugin-ui-prefs:account", ev.account);
-  if (!/^browser_(pane_state|pane_new_window|tab_command)$/.test(ev.type)) return;
+  if (!/^browser_(pane_state|pane_new_window|pane_close_window|pane_download|tab_command)$/.test(ev.type)) return;
   for (const f of frames()) {
     if (ev.pane_id === f.dataset.tab || ev.pane_id.startsWith(f.dataset.tab + "::")) {
       f.contentWindow.postMessage({ channel: "uefn-plugin-ui", event: ev }, "*");
@@ -76,18 +84,22 @@ window.__uefnPanelPush = (ev) => {
   }
 };
 
-/** A native page goes to `url`: the events the launcher sends for one page load. */
+/** A native page goes to `url`: the events the launcher sends for one page load. The page before it
+ *  says nothing more. */
+const going = new Map();
 function load(pane, url) {
   const title = new URL(url).hostname.replace(/^www\./, "").split(".")[0].toUpperCase();
   const steps = [{ ready: true }, { loading: true, blocked: 0 }, { url }, { can_back: !!pane.url }, { title }, { loading: false }];
+  going.set(pane, steps);
   steps.forEach((step, i) => setTimeout(() => {
-    if (panes.get(pane.pane_id) === pane) window.__uefnPanelPush({ ...Object.assign(pane, step) });
+    if (panes.get(pane.pane_id) === pane && going.get(pane) === steps) window.__uefnPanelPush({ ...Object.assign(pane, step) });
   }, 5 * i));
 }
 
 function answer(tab, method, p) {
   const id = tab + "::" + p.tab;
   const pane = panes.get(id);
+  if (method in window.__answers) return window.__answers[method];
   switch (method) {
     case "prefs.get": return p.id ? { id: p.id, value: bag[p.id] ?? null } : { prefs: { ...bag } };
     case "prefs.set":
@@ -164,9 +176,11 @@ window.__duckyOpenPluginUiTab = (plugin, panel, title, opts) => {
 };
 tabs.forEach(openTab);
 setTimeout(() => {
-  const boot = document.createElement("script");
-  boot.src = "/plugin-ui/browser/ui/boot.js";
-  document.head.append(boot);
+  for (const entry of boots) {
+    const boot = document.createElement("script");
+    boot.src = "/plugin-ui/browser/" + entry;
+    document.head.append(boot);
+  }
 }, bootAfter);
 </script></body>"""
 
@@ -214,6 +228,11 @@ class App:
     def restart(self) -> None:
         self.page.reload()
 
+    def wait_scripts(self) -> None:
+        """Until every start script of the plugin is in: they load side by side, in any order."""
+        self.page.wait_for_function("() => { const s = window.__duckyBrowserPlugin;"
+                                    " return !!(s && s.history && s.openSettings && s.loginSections); }")
+
     def another(self, *tabs: str) -> App:
         self.disk.tabs["second"] = list(tabs)
         return App(self.context, self.disk, "second", **self.start)
@@ -249,6 +268,10 @@ class App:
         """Addresses native pages were opened on since the start."""
         return [p["url"] for p in self.calls("browser.open", tab) if p.get("url")]
 
+    def asked(self, name: str) -> list[list]:
+        """The arguments of each call the plugin's scripts made to the app method *name*."""
+        return [c[1:] for c in self.page.evaluate("window.__api") if c[0] == name]
+
     def push(self, event: dict) -> None:
         self.page.evaluate("ev => window.__uefnPanelPush(ev)", event)
 
@@ -270,7 +293,9 @@ def _serve(route, disk: Disk, start: dict) -> None:
         wid = parse_qs(where.query)["wid"][0]
         prefs = json.loads(disk.rows.get(disk.account, {}).get("prefs", "{}"))
         begin = {"wid": wid, "tabs": disk.tabs.get(wid, []), "prefs": prefs, "account": disk.account,
-                 "holes": start.get("holes", True), "bootAfter": start.get("boot_after", 0), "slow": start.get("slow", 5)}
+                 "holes": start.get("holes", True), "bootAfter": start.get("boot_after", 0), "slow": start.get("slow", 5),
+                 "boots": [boot["entry"] for boot in json.loads((ROOT / "plugin.json").read_text("utf-8"))["contributes"]["shell.boot"]],
+                 "api": start.get("api", {}), "answers": start.get("answers", {})}
         route.fulfill(content_type="text/html", body=WINDOW.replace("START", json.dumps(begin), 1))
     elif where.path.startswith("/plugin-ui/browser/"):
         route.fulfill(path=ROOT / where.path.removeprefix("/plugin-ui/browser/"))
@@ -281,7 +306,10 @@ def _serve(route, disk: Disk, start: dict) -> None:
 @contextmanager
 def ducky(account: str = "me", prefs: dict | None = None, saved: dict | None = None, tabs=(MAIN,),
           locked: bool = False, refusals: bool = False, **start):
-    """A running Ducky with these editor tabs open. ``refusals``: the test makes saves fail itself."""
+    """A running Ducky with these editor tabs open. ``refusals``: the test makes saves fail itself.
+    ``api={name: answer}``: app methods its scripts may call (:meth:`App.asked` lists the calls);
+    ``answers={method: answer}``: the same for the Browser pages' own calls (``browser.logins``).
+    Both can change while it runs: ``page.evaluate("window.__apiAnswers.<name> = ...")``."""
     sync_api = pytest.importorskip("playwright.sync_api")
     with sync_api.sync_playwright() as pw:
         try:

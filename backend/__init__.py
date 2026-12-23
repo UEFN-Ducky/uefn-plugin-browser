@@ -116,6 +116,11 @@ _FRESH_PANES: set[str] = set()
 # A dev server typed without http:// ("localhost:5199/x") is still an address.
 _LOCAL_HOST = re.compile(r"^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?([/?#]|$)", re.IGNORECASE)
 
+# While the person's saved logins are locked only they can open them (Windows Hello at the PC),
+# so an agent works in this private window instead of waiting for them.
+_PRIVATE_AGENT = "privateagent"
+_LOCKED_NOTE = "The person's saved logins are locked, so this page is private."
+
 
 def _dumps(obj: Any) -> str:
     return json.dumps(obj, indent=2, default=str)
@@ -126,13 +131,63 @@ def _address(url: str) -> str:
     return f"http://{u}" if _LOCAL_HOST.match(u) else u
 
 
+def _window_of(pane_id: str) -> str:
+    return str(pane_id or "").split("::", 1)[0]
+
+
+def _locked(pane_id: str) -> bool:
+    """True when the page waits for the person to unlock their saved logins (a private one never
+    does: the app says so with an empty ``locked``)."""
+    try:
+        from backend.plugin_api import browser_overlay
+    except ImportError:  # app older than backend.plugin_api
+        from frontend.ui_web import browser_overlay
+
+    return bool(browser_overlay.get_state(pane_id).get("locked")) if pane_id else False
+
+
+def _logins_locked() -> bool:
+    """True when an open page shows the person's saved logins locked."""
+    try:
+        from backend.plugin_api import browser_overlay
+    except ImportError:  # app older than backend.plugin_api
+        from frontend.ui_web import browser_overlay
+
+    return any(p.get("locked") for p in getattr(browser_overlay, "list_panes", list)())
+
+
+def _private_pane() -> str:
+    """A page of the agents' private window, or ''."""
+    try:
+        from backend.plugin_api import browser_overlay
+    except ImportError:  # app older than backend.plugin_api
+        from frontend.ui_web import browser_overlay
+
+    return next((str(p["pane_id"]) for p in browser_overlay.list_panes()
+                 if _window_of(str(p.get("pane_id") or "")).endswith("~" + _PRIVATE_AGENT)), "")
+
+
+def _locked_note(pane_id: str) -> str:
+    return _LOCKED_NOTE if _window_of(pane_id).endswith("~" + _PRIVATE_AGENT) else ""
+
+
 def _browser_tab(front: bool = False) -> tuple[str, str]:
     """Open the Browser tab and wait for its page view. An agent's work (front=False) opens it
     behind the tab the person is on and never pulls it to the front (they press Open on the
     chat card); a workflow that shows a page (front=True) brings it up. Apps older than the
-    background open bring it up either way.
+    background open bring it up either way. While the person's saved logins are locked, an
+    agent's work goes to a private window behind their tab: nothing here may ask for Hello.
 
     Returns (pane_id, "") or ("", why not)."""
+    if not front and _logins_locked():
+        return _open_tab(False, _PRIVATE_AGENT)
+    pid, why = _open_tab(front)
+    if pid and not front and _locked(pid):
+        return _open_tab(False, _PRIVATE_AGENT)
+    return pid, why
+
+
+def _open_tab(front: bool, instance: str = "") -> tuple[str, str]:
     try:
         from backend.plugin_api import panel_rpc
     except ImportError:  # app older than backend.plugin_api
@@ -145,9 +200,14 @@ def _browser_tab(front: bool = False) -> tuple[str, str]:
     params: dict[str, Any] = {"plugin_id": "browser", "panel_id": "browser", "title": "Browser"}
     if not front:
         params["background"] = True
+    if instance:
+        params["instance"] = instance
     opened = panel_rpc("open_plugin_panel", params, timeout=10.0)
     if opened.get("error") == "panel not open":
         return "", "Ducky's window isn't open, so there is no Browser tab to show the page in."
+    if instance and (opened.get("error") or not opened.get("tab")):
+        # Any other Browser tab would be the locked one.
+        return "", f"The private Browser window didn't open ({opened.get('error') or 'no tab'})."
     # The tab Ducky opened; with other Browser tabs open, the page goes to this one.
     # An app that can't open plugin tabs answers with an error: then any Browser tab
     # the person opens while this waits will do.
@@ -188,6 +248,7 @@ def _card(pane_id: str, media: list[str] | None = None) -> dict[str, Any]:
     except ImportError:  # app older than backend.plugin_api
         from frontend.ui_web import browser_overlay
 
+    # On a site agents may not use the app gives the site alone, no title and no address.
     state = browser_overlay.get_state(pane_id) if pane_id else {}
     url = str(state.get("url") or "")
     host = urlsplit(url).hostname or url
@@ -199,16 +260,19 @@ def _card(pane_id: str, media: list[str] | None = None) -> dict[str, Any]:
 
 
 def _wait_loaded(pane_id: str, before: str) -> None:
-    """Until the pane left *before* and finished loading (or _LOAD_WAIT_S)."""
+    """Until the pane left *before* (or was seen loading: of a site agents may not use only the
+    name is known, which stays the same) and finished loading, _LOAD_WAIT_S at most."""
     try:
         from backend.plugin_api import browser_overlay
     except ImportError:  # app older than backend.plugin_api
         from frontend.ui_web import browser_overlay
 
     deadline = time.monotonic() + _LOAD_WAIT_S
+    left = False
     while time.monotonic() < deadline:
         state = browser_overlay.get_state(pane_id)
-        if state.get("url") and state.get("url") != before and not state.get("loading"):
+        left = left or bool(state.get("loading")) or (state.get("url") or before) != before
+        if left and state.get("url") and not state.get("loading"):
             return
         time.sleep(0.25)
 
@@ -251,6 +315,8 @@ def open_page(url: str, front: bool = False, conv_id: str = "", preview: bool = 
     out: dict[str, Any] = {"ok": True, "url": browser_overlay.normalize_url(address), "pane_id": pid}
     if front:
         return out
+    if _locked_note(pid):
+        out["note"] = _locked_note(pid)
     media: list[str] = []
     if preview:
         _wait_loaded(pid, before)
@@ -462,6 +528,15 @@ def _open_node(ctx: dict[str, Any]) -> dict[str, Any]:
     return open_page(url, front=True)
 
 
+def _limited(pane: dict[str, Any]) -> dict[str, Any]:
+    """A page on a site agents may not use shows its site name only."""
+    from urllib.parse import urlsplit
+
+    if not pane.get("limited"):
+        return pane
+    return {"pane_id": pane.get("pane_id", ""), "site": urlsplit(str(pane.get("url") or "")).hostname or "", "limited": True}
+
+
 def status_info() -> dict[str, Any]:
     """Open browser panes and the DevTools connection summary."""
     try:
@@ -469,7 +544,7 @@ def status_info() -> dict[str, Any]:
     except ImportError:  # app older than backend.plugin_api
         from frontend.ui_web import browser_overlay
 
-    panes = browser_overlay.list_panes()
+    panes = [_limited(p) for p in browser_overlay.list_panes()]
     cdp = browser_overlay.cdp_info()
     return {
         "panes": panes,
@@ -494,7 +569,7 @@ def navigate_page(url: str, pane_id: str = "") -> dict[str, Any]:
 
     address = _address(url)
     pid = browser_overlay.pick_pane_id(pane_id)
-    if not pid:
+    if not pid or (not pane_id and _locked(pid)):
         problem = _check_address(address)
         if problem:
             return {"ok": False, "error": problem}
@@ -502,7 +577,10 @@ def navigate_page(url: str, pane_id: str = "") -> dict[str, Any]:
         if not pid:
             return {"ok": False, "error": why}
     _keep_drawing(pid)
-    return browser_overlay.navigate(pid, address)
+    out = browser_overlay.navigate(pid, address)
+    if _locked_note(pid) and isinstance(out, dict) and out.get("ok") is not False:
+        out = {**out, "pane_id": pid, "note": _locked_note(pid)}
+    return out
 
 
 def run_command(command: str, pane_id: str = "") -> dict[str, Any]:
@@ -523,7 +601,10 @@ def clear_data(kinds: str = "all") -> dict[str, Any]:
     except ImportError:  # app older than backend.plugin_api
         from frontend.ui_web import browser_overlay
 
-    return browser_overlay.clear_browsing_data(kinds)
+    out = browser_overlay.clear_browsing_data(kinds)
+    if isinstance(out, dict) and out.get("error") == "cancelled":
+        return {"ok": False, "error": "The person kept their logins."}
+    return out
 
 
 def site_security(pane_id: str = "") -> dict[str, Any]:
@@ -556,9 +637,15 @@ def _agent_page(pane_id: str, conv_id: str) -> tuple[str, str]:
         from frontend.ui_web import browser_overlay
 
     pid = browser_overlay.pick_pane_id(pane_id)
+    if pid and not pane_id and _locked(pid):
+        pid = _private_pane()
+        if not pid:
+            return "", ("The person's saved logins are locked. browser_open(url) opens the page in a private "
+                        "window instead.")
     if not pid:
         return "", "No Browser tab is open. browser_open(url) first."
-    url = str(browser_overlay.get_state(pid).get("url") or "")
+    state = browser_overlay.get_state(pid)
+    url = str(state.get("url") or "")
     parts = urlsplit(url)
     host = (parts.hostname or "").lower()
     if host in ("127.0.0.1", "localhost", "::1"):
@@ -576,6 +663,15 @@ def _agent_page(pane_id: str, conv_id: str) -> tuple[str, str]:
                     "serves (localhost:<its port>) can be used.")
     if parts.scheme not in ("http", "https") or not host:
         return "", f"The Browser tab shows {url or 'nothing'}. browser_open(url) a page first."
+    if "agents" in state:
+        # The app decides (the person's answers, account and payment pages); older apps don't say.
+        if state["agents"]:
+            _keep_drawing(pid)
+            return pid, ""
+        if state.get("person_only"):
+            return "", (f"{host} is an account or payment page: only the person uses it. Ask them to do this "
+                        "step themselves in the Browser tab.")
+        raise _NeedSite(browser_overlay.site_of(url), url)
     if not hasattr(browser_overlay, "sensitive_site"):
         return "", "Using sites in the Browser tab needs a newer UEFN Ducky. Update the app."
     if browser_overlay.sensitive_site(url):
@@ -1218,6 +1314,10 @@ def _site_work(name: str, **params: Any) -> dict[str, Any]:
     host = str(out.get("need_site") or "")
     if not host:
         return out
+    if hasattr(browser_overlay, "ask_site"):
+        # Ducky asks the person and keeps their answer; the plugin never writes it.
+        why = browser_overlay.ask_site(host, params["conv_id"])
+        return {"ok": False, "error": why} if why else _pane_work(name, **params)
     granted = "" if host in ("localhost", "127.0.0.1", "::1") else _ask_site(host)
     if not granted:
         return {"ok": False, "error": f"The person didn't let agents use {host}. Don't ask again in this chat "
@@ -1243,9 +1343,14 @@ def tabs_info() -> dict[str, Any]:
         from frontend.ui_web import browser_overlay
 
     active = browser_overlay.pick_pane_id()
-    return {"ok": True, "tabs": [
-        {"pane_id": p["pane_id"], "url": p.get("url", ""), "title": p.get("title", ""),
-         "active": p["pane_id"] == active} for p in _page_tabs()]}
+    rows = []
+    for p in _page_tabs():
+        if p.get("limited"):
+            rows.append({**_limited(p), "active": p["pane_id"] == active})
+        else:
+            rows.append({"pane_id": p["pane_id"], "url": p.get("url", ""), "title": p.get("title", ""),
+                         "active": p["pane_id"] == active})
+    return {"ok": True, "tabs": rows}
 
 
 def new_tab(url: str = "") -> dict[str, Any]:
@@ -1275,8 +1380,11 @@ def new_tab(url: str = "") -> dict[str, Any]:
         if browser_overlay.pick_pane_id(want, allow_fallback=False) == want:
             _FRESH_PANES.add(want)
             _keep_drawing(want)
-            return {"ok": True, "pane_id": want, "url": address,
-                    "chat_view": {"title": address or "New tab", "open": dict(_OPEN)}}
+            out = {"ok": True, "pane_id": want, "url": address,
+                   "chat_view": {"title": address or "New tab", "open": dict(_OPEN)}}
+            if _locked_note(want):
+                out["note"] = _locked_note(want)
+            return out
         time.sleep(0.25)
     return {"ok": False, "error": f"The new tab didn't open within {_TAB_WAIT_S:.0f} s. Is the Browser tab on an older version?"}
 
@@ -1445,7 +1553,9 @@ def register(api) -> None:
     @api.tool(name="browser_tabs", intent=INTENT)
     def browser_tabs() -> str:
         """The page tabs open inside the Browser tab: pane_id, url, title, and which is on screen.
-        Every browser_* tool takes pane_id to act on one tab; without it, the tab on screen."""
+        A tab on a site the person hasn't let agents use shows only its site name (limited: true):
+        its address and title stay private until they allow it. Every browser_* tool takes
+        pane_id to act on one tab; without it, the tab on screen."""
         return _dumps(_pane_work("tabs"))
 
     @api.tool(name="browser_new_tab", intent=INTENT)
@@ -1470,7 +1580,12 @@ def register(api) -> None:
         site). remove="x.com" (or "*", or "all" for the whole list) takes it back. Only the person's answer in a chat ever adds one."""
         sites = browser_overlay.agent_sites() if hasattr(browser_overlay, "agent_sites") else []
         gone = (remove or "").strip().lower()
-        if gone:
+        if gone and hasattr(browser_overlay, "remove_site"):
+            why = browser_overlay.remove_site("*" if gone == "all" else gone)
+            if why:
+                return _dumps({"ok": False, "error": why})
+            sites = browser_overlay.agent_sites()
+        elif gone:
             keep = [] if gone == "all" else [s for s in sites if s != gone]
             why = _set_sites(keep)
             if why:
@@ -1485,12 +1600,14 @@ def register(api) -> None:
 
     @api.tool(name="browser_cdp_info", intent=INTENT)
     def browser_cdp_info() -> str:
-        """Full CDP profile info for chrome-devtools-mcp (--autoConnect wiring)."""
+        """Full CDP profile info for chrome-devtools-mcp (--autoConnect wiring). Remote debugging is
+        on only when Ducky started with the variable UEFN_DUCKY_BROWSER_CDP=1; no setting turns it on."""
         return _dumps(browser_overlay.cdp_info())
 
     @api.tool(name="browser_clear_data", intent=INTENT)
     def browser_clear_data(kinds: str = "all") -> str:
-        """Clear in-app browser profile data. kinds: all | cache | cookies | history."""
+        """Clear in-app browser profile data. kinds: all | cache | cookies | history. Ducky asks the
+        person first; when they say no, nothing is cleared and the answer says they kept their logins."""
         return _dumps(_pane_work("clear_data", kinds=kinds))
 
     @api.tool(name="browser_runtime_info", intent=INTENT)
