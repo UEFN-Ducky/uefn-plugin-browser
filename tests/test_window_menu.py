@@ -85,8 +85,15 @@ def test_windows_that_cannot_be_read_yet_are_said_not_dropped() -> None:
         assert _texts(app, ".browser-win-head") == ["Aclosed×", "c.comclosed×"]
 
 
+def test_an_older_app_is_offered_no_private_window() -> None:
+    """It would keep that window's logins with all the others."""
+    with ducky(saved=SAVED, tabs=()) as app:  # an app without browser_pane_logins
+        app.page.click(".plugin-header-btn")
+        assert _texts(app, ".browser-win-new, .browser-win-private") == ["+ New browser window"]
+
+
 def test_a_private_window_opens_beside_the_others_and_leaves_nothing_behind() -> None:
-    with ducky(saved=SAVED, tabs=(OPEN,)) as app:
+    with ducky(saved=SAVED, tabs=(OPEN,), api={"browser_pane_logins": {"ok": True}}) as app:
         app.wait_strip(["*A", "B"], OPEN)
         page = app.page
         page.click(".plugin-header-btn")
@@ -168,12 +175,12 @@ def test_the_pointer_on_the_globe_warms_the_browser_once_a_minute() -> None:
         page.keyboard.press("Escape")
         page.evaluate(LATER)
         _hover_globe(app)
-        page.wait_for_function("window.__api.length === 2")
+        page.wait_for_function("window.__api.filter(c => c[0] === 'browser_pane_command').length === 2")
         assert app.asked("browser_pane_command") == [["", "warm"], ["", "warm"]]
 
 
 def test_an_app_that_does_not_know_warm_is_not_asked_again() -> None:
-    with ducky(api={"browser_pane_command": {"ok": False, "error": "unknown command"}}) as app:
+    with ducky(api={"browser_pane_command": {"ok": False, "error": "pane not open"}}) as app:  # 1.2.552's answer
         app.wait_strip(["*UEFNDUCKY"])
         page = app.page
         _hover_globe(app)

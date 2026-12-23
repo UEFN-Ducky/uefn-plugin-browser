@@ -66,9 +66,10 @@ const usual = {
   plugin_cache_set: async (plugin, key, data) => { await later(); return __disk("set", key, data); },
   browser_pane_list: async () => ({ ok: true, panes: [...panes.values()] }),
 };
-// A method this app doesn't have is undefined, as in the real one.
-window.pywebview = { api: new Proxy(usual, { get: (own, name) => !(name in window.__apiAnswers) ? own[name] : async (...args) => {
+// As in the real app: a function for every name, and one it doesn't have is refused when called.
+window.pywebview = { api: new Proxy(usual, { get: (own, name) => name in own && !(name in window.__apiAnswers) ? own[name] : async (...args) => {
   window.__api.push([name, ...args]);
+  if (!(name in window.__apiAnswers)) throw new Error("method not allowed");
   return window.__apiAnswers[name];
 } }) };
 

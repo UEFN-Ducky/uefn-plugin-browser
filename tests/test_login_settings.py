@@ -51,7 +51,8 @@ def _changes(app) -> dict:
 
 
 def _parts(app) -> list[str]:
-    return app.page.evaluate("() => [...document.querySelectorAll('#mnt section')].map(s => s.dataset.part)")
+    """The sections a person sees."""
+    return app.page.evaluate("() => [...document.querySelectorAll('#mnt section')].filter(s => !s.hidden).map(s => s.dataset.part)")
 
 
 @pytest.mark.parametrize("saved, state, lines, absent", [
@@ -203,7 +204,7 @@ def test_an_app_without_logins_shows_no_logins_section() -> None:
         assert _parts(app) == []
         assert _changes(app) == {}
         app.page.evaluate("() => window.__ls.unmount()")
-        assert app.asked("browser_pane_logins") == []
+        assert app.asked("browser_pane_logins") == [["state"]]  # asked once; the app doesn't have it
 
 
 def test_unmount_takes_the_sections_away() -> None:

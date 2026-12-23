@@ -17,7 +17,8 @@
     { value: "private", label: "Private: forget them when the Browser closes" },
   ];
 
-  /** The app method, or null on an app that doesn't have it (older app, Mac, Linux). */
+  /** The app method, or null without an app. A name the app doesn't know is a function here too:
+   *  only its answer tells (`missing`). */
   function appMethod(name) {
     var a = window.pywebview && window.pywebview.api;
     if (!a || typeof a[name] !== "function") return null;
@@ -29,6 +30,11 @@
         .then(function (res) { return res || { ok: false, error: "Ducky didn't answer" }; },
           function (err) { return { ok: false, error: (err && err.message) || String(err) }; });
     };
+  }
+
+  /** The app doesn't have the method (an older one, Mac, Linux). */
+  function missing(res) {
+    return res.ok === false && /method not allowed/i.test(String(res.error));
   }
 
   function prefs() {
@@ -52,6 +58,7 @@
   function section(title, part) {
     var s = el("section", "browser-settings-section");
     s.dataset.part = part;
+    s.hidden = true; // until the app answers: an older one doesn't have it
     s.appendChild(el("h3", "", title));
     return s;
   }
@@ -178,6 +185,7 @@
       return ask("state").then(function (res) {
         st = res;
         part.dataset.ready = "1";
+        part.hidden = missing(res);
         paint();
       });
     }
@@ -268,6 +276,7 @@
     }
 
     function draw(res) {
+      part.hidden = missing(res);
       rows.textContent = "";
       if (res.ok === false) {
         rows.appendChild(el("p", "browser-settings-hint", "Ducky can't list the sites right now: " + (res.error || "no answer")));

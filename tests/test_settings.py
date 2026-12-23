@@ -96,8 +96,38 @@ def test_without_login_sections_their_place_is_left_out() -> None:
         assert order == ["general", "history", "privacy", "site", "security"]
 
 
+def test_the_login_choices_stand_below_each_other() -> None:
+    logins = {"ok": True, "account": "me", "others": False, "vault": "none", "why": "", "hello": "", "kept": True}
+    with ducky(api={"browser_pane_logins": logins}) as app:
+        app.wait_strip(["*UEFNDUCKY"])
+        _open(app, "logins")
+        app.page.wait_for_selector("#bs-logins [data-part=logins]")
+        at = app.page.eval_on_selector_all("#bs-logins input[type=radio]", "els => els.map(e => e.getBoundingClientRect().toJSON())")
+        assert len({r["left"] for r in at}) == 1 and len({r["top"] for r in at}) == 3
+        assert not app.page.is_visible("text=Also delete the logins kept so far?")  # for "Private" only
+
+
+def test_an_older_app_shows_no_login_settings() -> None:
+    with ducky() as app:  # it has neither browser_pane_logins nor browser_sites_list
+        app.wait_strip(["*UEFNDUCKY"])
+        _open(app)
+        app.page.wait_for_function("document.querySelectorAll('#bs-logins section[data-ready]').length === 2")
+        assert app.page.inner_text("#bs-logins") == ""
+
+
+def test_an_older_app_keeps_the_login_setting_it_still_reads() -> None:
+    old = {"keepLogins": True, "enableCdp": False, "homepage": "https://h.com"}
+    with ducky(prefs=old) as app:  # an app without browser_pane_logins
+        app.wait_strip(["*H"])
+        _ready(app)
+        app.page.wait_for_function("window.__api.some(c => c[0] === 'browser_pane_logins')")
+        app.page.wait_for_timeout(200)
+        assert app.saved("prefs") == old
+
+
 def test_the_old_login_and_debugging_settings_are_removed_once() -> None:
-    with ducky(prefs={"keepLogins": True, "enableCdp": False, "homepage": "https://h.com"}) as app:
+    old = {"keepLogins": True, "enableCdp": False, "homepage": "https://h.com"}
+    with ducky(prefs=old, api={"browser_pane_logins": {"ok": True}}) as app:
         app.wait_strip(["*H"])
         _ready(app)
         app.wait_saved(lambda: app.saved("prefs") == {"homepage": "https://h.com"}, "the old settings gone")
@@ -142,6 +172,16 @@ def test_the_engine_says_only_what_the_app_says() -> None:
         assert app.page.text_content("#bs-newer") == NEWER
         assert app.page.is_visible("#bs-newer")
         assert "42 MB" in app.page.text_content("#bs-disk")
+
+
+def test_the_size_is_said_once_the_app_has_counted_it() -> None:
+    with ducky(api={"browser_runtime_info": RUNTIME | {"disk_mb": 0}}) as app:  # its first answer
+        app.wait_strip(["*UEFNDUCKY"])
+        _open(app)
+        app.page.wait_for_function("document.querySelector('#bs-prot').children.length === 2")
+        assert app.page.text_content("#bs-disk") == ""
+        app.page.evaluate("window.__apiAnswers.browser_runtime_info.disk_mb = 42")
+        app.page.wait_for_function("document.querySelector('#bs-disk').textContent.includes('about 42 MB')")
 
 
 def test_no_newer_engine_no_line() -> None:

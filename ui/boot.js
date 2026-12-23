@@ -454,6 +454,17 @@
     return tab;
   }
 
+  var hasPrivate = false;
+
+  /** Learn whether the app has private windows. They came with `browser_pane_logins`: an app that
+   *  refuses it would keep such a window's logins with all the others, so it isn't offered there. */
+  function askPrivate() {
+    if (hasPrivate) return Promise.resolve();
+    return Promise.resolve().then(function () {
+      return window.pywebview.api.browser_pane_logins("state");
+    }).then(function (st) { hasPrivate = !!st; }, function () {});
+  }
+
   /** Open `url` in a new page tab of the first open Browser window, never of a private one. */
   function openAddress(url) {
     var tab = listTabIds().filter(function (id) { return !isPrivateWindow(id); })[0];
@@ -530,7 +541,7 @@
     });
     if (wins.length) menuEl.appendChild(document.createElement("hr"));
     menuEl.appendChild(menuRow("browser-win-new", "+ New browser window", newWindow));
-    menuEl.appendChild(menuRow("browser-win-private", "+ New private window", newPrivateWindow));
+    if (hasPrivate) menuEl.appendChild(menuRow("browser-win-private", "+ New private window", newPrivateWindow));
     var r = btn.getBoundingClientRect();
     menuEl.style.top = Math.round(r.bottom + 4) + "px";
     menuEl.style.left = Math.round(Math.max(8, Math.min(r.left, window.innerWidth - 300))) + "px";
@@ -565,12 +576,15 @@
     if (menuEl) return closeMenu();
     if (opening) return;
     opening = true;
+    var asked = askPrivate();
     // Read again (another Ducky window may have changed them), but the list never waits long.
     Promise.race([
       readWindows().then(function () {
         return "";
       }, function (err) {
         return "Saved windows can't be read yet: " + err.message;
+      }).then(function (note) {
+        return asked.then(function () { return note; });
       }),
       new Promise(function (yes) { setTimeout(function () { yes(""); }, 1000); }),
     ]).then(function (note) {
@@ -599,7 +613,7 @@
     Promise.resolve().then(function () {
       return a.browser_pane_command("", "warm");
     }).then(function (res) {
-      if (res && res.ok === false && /unknown command/i.test(String(res.error || ""))) warmRefused = true;
+      if (res && res.ok === false) warmRefused = true;
     }, function () {});
   }
 

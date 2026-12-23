@@ -56,14 +56,18 @@
       .catch(function () { return null; });
   }
 
-  /** Settings no longer used: gone from the prefs once, so nothing reads them by mistake. */
+  /** Settings no longer used: gone from the prefs once, so nothing reads them by mistake. An app
+   *  without `browser_pane_logins` still keeps logins by them: there they stay until it is updated. */
   function dropOldSettings() {
     var p = prefs();
     var patch = {};
     ["keepLogins", "enableCdp"].forEach(function (id) {
       if (p[id] !== undefined && p[id] !== null) patch[id] = null;
     });
-    if (Object.keys(patch).length) setPrefs(patch);
+    if (!Object.keys(patch).length) return;
+    ask("browser_pane_logins", ["state"]).then(function (known) {
+      if (known) setPrefs(patch);
+    });
   }
 
   function setBrowserCover(on) {
@@ -395,6 +399,18 @@
     if (row) row.hidden = !text;
   }
 
+  /** 0: the app has only just begun to count, so ask once more in a moment. */
+  function sayDisk(mb, again) {
+    var line = $("#bs-disk");
+    if (!line) return;
+    line.textContent = mb > 0 ? "The Browser keeps about " + mb + " MB on this PC." : "";
+    if (mb === 0 && again) {
+      setTimeout(function () {
+        ask("browser_runtime_info").then(function (res) { if (res) sayDisk(res.disk_mb, false); });
+      }, 1500);
+    }
+  }
+
   function loadEngine() {
     ask("browser_runtime_info").then(function (res) {
       if (!el || !res) return;
@@ -415,9 +431,7 @@
       newer.textContent = res.newer_engine
         ? "A newer browser engine is ready. Close the Browser's pages to use it."
         : "";
-      $("#bs-disk").textContent = typeof res.disk_mb === "number"
-        ? "The Browser keeps about " + res.disk_mb + " MB on this PC."
-        : "";
+      sayDisk(res.disk_mb, true);
     });
   }
 
@@ -457,7 +471,11 @@
       "letter-spacing:.04em;color:var(--text-muted,#999);}" +
       ".browser-settings-section.is-target h3{color:var(--accent, #f5c451);}" +
       ".browser-settings-field{display:flex;flex-direction:column;gap:4px;margin-bottom:8px;font-size:12px;}" +
-      ".browser-settings-field[hidden],.browser-settings-kv[hidden],.browser-settings-note[hidden]{display:none;}" +
+      ".browser-settings-check{display:flex;align-items:center;gap:8px;margin:0 0 8px;font-size:12px;cursor:pointer;}" +
+      ".browser-settings-check input{flex:none;margin:0;}" +
+      ".browser-settings-site{flex-direction:row;align-items:center;justify-content:space-between;}" +
+      ".browser-settings-field[hidden],.browser-settings-check[hidden],.browser-settings-kv[hidden]," +
+      ".browser-settings-note[hidden]{display:none;}" +
       ".browser-settings-field>span{color:var(--text-muted,#999);}" +
       ".browser-settings-field input,.browser-settings-field select,.browser-settings-choice select{height:30px;padding:0 10px;" +
       "border-radius:6px;border:1px solid var(--border, rgba(255,255,255,.12));background:rgba(255,255,255,.04);" +
