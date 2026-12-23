@@ -1,8 +1,8 @@
 /**
  * Browser plugin shell.boot — the header button drops down the Browser windows; Settings popup
  * (toolbar gear). Each window is a Browser editor tab (`plugin:browser:browser`, `…~<id>`) with
- * its page tabs inside (ui/index.html tab strip), saved under `win:<tab id>` so a closed window
- * comes back with its pages.
+ * its page tabs inside (ui/index.html tab strip). This script keeps what is saved: each window's
+ * pages, so a closed window or a restart brings them back.
  */
 (function () {
   "use strict";
@@ -13,15 +13,16 @@
   var HOMEPAGE_DEFAULT = "https://uefnducky.org";
   var HOMEPAGE_LEGACY = "https://duckduckgo.com";
   var HISTORY_MAX = 200;
-  var WIN_PREFIX = "win:";
   /** Closed windows kept in the list; the oldest beyond this are forgotten. */
   var CLOSED_MAX = 20;
+  /** Messages between this script and the Browser's pages. */
+  var CHANNEL = "browser-plugin-boot";
+  var PAGE_PATH = /^\/plugin-ui\/(~[0-9a-f]{32}\/)?browser\/ui\/index\.html$/;
 
   var host = window.__duckyPluginHost && window.__duckyPluginHost.forPlugin
     ? window.__duckyPluginHost.forPlugin(PLUGIN_ID)
     : null;
 
-  var paneState = {};
   var settingsEl = null;
   var searchChoice = null;
   var searchEngineValue = "duckduckgo";
@@ -117,52 +118,292 @@
     }
   }
 
-  function pushHistory(url, title) {
-    if (!url || url === "about:blank") return;
-    if (/^https?:\/\/(127\.0\.0\.1|localhost|::1)(:|\/|$)/i.test(url)) return;
-    if (url.indexOf("/plugin-ui/") >= 0) return;
-    var list = Array.isArray(prefs().history) ? prefs().history.slice() : [];
-    list = list.filter(function (h) {
-      return h && h.url !== url;
-    });
-    list.unshift({ url: url, title: title || url, at: Date.now() });
-    if (list.length > HISTORY_MAX) list = list.slice(0, HISTORY_MAX);
-    setPrefs({ history: list, lastUrl: url });
+  var gone = false; // cleaned up: a newer copy of this script listens now
+
+  function onPush(ev) {
+    if (ev.type === "duckyos_account_changed") accountChanged(ev.account);
+    if (ev.type === "browser_pane_state" && ev.pane_id) noteVisit(ev);
   }
 
   function wrapPanelPush() {
     var prev = window.__uefnPanelPush;
-    if (prev && prev.__browserBootWrapped) return;
+    if (prev && prev.__browserBoot === onPush) return;
     function fan(ev) {
-      if (ev && ev.type === "browser_pane_state" && ev.pane_id) {
-        paneState[ev.pane_id] = ev;
-        if (ev.url) pushHistory(ev.url, ev.title || "");
+      try {
+        if (ev && !gone) onPush(ev);
+      } catch (err) {
+        console.warn("[browser] event", err);
       }
       if (typeof prev === "function") prev(ev);
     }
-    fan.__browserBootWrapped = true;
+    fan.__browserBoot = onPush;
     window.__uefnPanelPush = fan;
+  }
+
+  /* ── What is saved ─────────────────────────────────────────────────────── */
+
+  // Documents in the app's plugin cache: sealed for the signed-in account, on this PC only. The
+  // prefs can't hold them (the app refuses a list or an object there: until 1.0.53 nothing came
+  // back after a restart). Only this script reads or writes them; the pages ask it.
+  //   windows {v, windows: {<tab id>: {tabs: [{id, url, title}], active, at}}}
+  //   history {v, rows: [{url, title, at}]}, newest first
+  //   shield {v, off: [site]}: where the ad and tracker blocker is off
+
+  /** One of the app's cache calls. Rejects when the app refuses it or doesn't answer. */
+  function cacheCall(name, key, data) {
+    var a = window.pywebview && window.pywebview.api;
+    if (!a || typeof a[name] !== "function") return Promise.reject(new Error("Ducky is still starting"));
+    return Promise.race([
+      data ? a[name](PLUGIN_ID, key, data) : a[name](PLUGIN_ID, key),
+      new Promise(function (_, no) {
+        setTimeout(function () { no(new Error("Ducky didn't answer")); }, 10000);
+      }),
+    ]).then(function (res) {
+      if (!res || res.ok !== true) throw new Error((res && res.error) || "Ducky refused it");
+      return res.data || {};
+    });
+  }
+
+  /** A saved document ({} when there is none). After a start the account's data can stay locked
+   *  for a while, and the app then answers {} as if nothing was saved: an empty answer counts
+   *  only once the app can write too, or that "nothing" would replace the person's tabs. */
+  function readDoc(key) {
+    return cacheCall("plugin_cache_get", key).then(function (doc) {
+      if (doc.v) return doc;
+      return cacheCall("plugin_cache_set", "check", { v: 1 }).then(function () {
+        return cacheCall("plugin_cache_get", key);
+      });
+    });
+  }
+
+  var queue = Promise.resolve();
+  /** Counts account switches: a change made for one account is never saved for the next. */
+  var era = 0;
+
+  /** Run `job` on a document once nobody else is saving it. A pop-out Ducky window runs this
+   *  script too: without a turn each, one would drop what the other just saved. */
+  function inTurn(key, job) {
+    if (navigator.locks) return navigator.locks.request("browser-" + key, job);
+    queue = queue.then(job, job);
+    return queue;
+  }
+
+  /** Read a document, let `change` make the new one, save it. */
+  function changeDoc(key, change) {
+    var mine = era;
+    return inTurn(key, function () {
+      return readDoc(key).then(function (doc) {
+        if (mine !== era) throw new Error("the account changed");
+        var next = Object.assign({ v: 1 }, change(doc));
+        return cacheCall("plugin_cache_set", key, next).then(function () { return next; });
+      });
+    });
+  }
+
+  /** Runs `save` a moment after a change, once for many: at most every 2 s, sooner when `now`,
+   *  never two at once (a failed one would come back over the newer). A failed save is tried
+   *  again, later each time; `told` hears of it ("": saved again). */
+  function saver(save, told) {
+    var timer = 0, due = 0, free = 0, fails = 0;
+    var busy = false, again = false;
+    function run() {
+      timer = 0;
+      again = busy;
+      if (busy) return;
+      busy = true;
+      free = Date.now() + 2000;
+      Promise.resolve().then(save).then(function () {
+        if (fails > 1) told("");
+        fails = 0;
+      }, function (err) {
+        fails += 1;
+        again = true;
+        free = Date.now() + Math.min(2000 * fails, 60000);
+        if (fails > 1) told(String((err && err.message) || err));
+      }).then(function () {
+        busy = false;
+        if (again) soon(0);
+        again = false;
+      });
+    }
+    function soon(ms, now) {
+      var at = now ? Date.now() : Math.max(Date.now() + ms, free);
+      if (timer && due <= at) return;
+      clearTimeout(timer);
+      due = at;
+      timer = setTimeout(run, at - Date.now());
+    }
+    return soon;
+  }
+
+  var windows = {};   // as last read or saved
+  var unsaved = {};   // tab id -> its newest state, or null to forget it
+  var wanted = {};    // tab id -> the page to show when that closed window opens again
+  var moved = {};     // tab id -> when its pages last changed
+
+  function keepWindows(doc) {
+    windows = doc.windows || {};
+  }
+
+  function readWindows() {
+    return inTurn("windows", function () { return readDoc("windows"); }).then(keepWindows);
+  }
+
+  /** The windows with `now`'s changes in, and the oldest closed ones beyond CLOSED_MAX gone. */
+  function withChanges(old, now) {
+    var all = Object.assign({}, old, now);
+    var open = listTabIds();
+    var closed = Object.keys(all).filter(function (tab) {
+      if (!all[tab]) delete all[tab];
+      return all[tab] && open.indexOf(tab) < 0;
+    });
+    closed.sort(function (a, b) { return all[b].at - all[a].at; });
+    closed.slice(CLOSED_MAX).forEach(function (tab) { delete all[tab]; });
+    return all;
+  }
+
+  var saveWindowsSoon = saver(function () {
+    var now = unsaved;
+    var mine = era;
+    unsaved = {};
+    if (!Object.keys(now).length) return Promise.resolve();
+    windows = withChanges(windows, now); // what the list shows while it is being saved
+    return changeDoc("windows", function (doc) {
+      return { windows: withChanges(doc.windows, now) };
+    }).then(keepWindows, function (err) {
+      if (mine !== era) return;
+      unsaved = Object.assign(now, unsaved);  // a newer change of the same window wins
+      throw err;
+    });
+  }, function (error) {
+    tell({ type: "save-error", error: error });
+  });
+
+  /** What a window shows, to compare two states: with or without its pages' titles. */
+  function shape(w, titles) {
+    return w && JSON.stringify([w.active, w.tabs.map(function (t) { return [t.id, t.url, titles ? t.title : 0]; })]);
+  }
+
+  /** A Browser page told what it has open now (null: its last page was closed). */
+  function noteWindow(tab, value) {
+    var was = (tab in unsaved ? unsaved[tab] : windows[tab]) || null;
+    if (shape(was, true) === shape(value, true)) return;
+    unsaved[tab] = value && { tabs: value.tabs, active: value.active, at: Date.now() };
+    if (shape(was) !== shape(value)) moved[tab] = Date.now();
+    // A new page's title comes a moment after its address. Later a title alone can wait: some
+    // pages count or blink in it all day.
+    saveWindowsSoon(Date.now() - (moved[tab] || 0) < 10000 ? 500 : 15000, !value);
+  }
+
+  var visits = [];    // not saved yet, oldest first
+  var seen = {};      // pane id -> the visit it is on
+  var cleared = 0;    // goes up when history is cleared: a save that fails after it stays gone
+
+  /** History with `now` added. A `late` title belongs to a visit already there. */
+  function withVisits(rows, now) {
+    rows = (rows || []).slice();
+    now.forEach(function (v) {
+      var i = rows.findIndex(function (r) { return r.url === v.url; });
+      if (v.late && i < 0) return; // cleared meanwhile
+      var row = { url: v.url, title: v.title || v.url, at: v.late ? rows[i].at : v.at };
+      if (i >= 0) rows.splice(i, 1);
+      rows.splice(v.late ? i : 0, 0, row);
+    });
+    return rows.slice(0, HISTORY_MAX);
+  }
+
+  var saveHistorySoon = saver(function () {
+    var now = visits;
+    var mine = cleared;
+    visits = [];
+    if (!now.length) return Promise.resolve();
+    return changeDoc("history", function (doc) {
+      return { rows: withVisits(doc.rows, now) };
+    }).catch(function (err) {
+      if (mine !== cleared) return;
+      visits = now.concat(visits).slice(-HISTORY_MAX);
+      throw err;
+    });
+  }, function () {});
+
+  /** One visit per page: when it finished loading at a new address (a page load sends six
+   *  events). Its title may come after that; one that keeps changing it is not followed. */
+  function noteVisit(ev) {
+    if (ev.loading || ev.private || !/^https?:\/\//i.test(ev.url || "") || ev.url.length > 4000) return;
+    if (/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:|\/|$)/i.test(ev.url) || ev.url.indexOf("/plugin-ui/") >= 0) return;
+    var was = seen[ev.pane_id] || {};
+    var late = was.url === ev.url;
+    var title = String(ev.title || "").slice(0, 200);
+    if (late && (was.title === title || Date.now() - was.at > 10000)) return;
+    seen[ev.pane_id] = { url: ev.url, title: title, at: late ? was.at : Date.now() };
+    visits.push({ url: ev.url, title: title, at: Date.now(), late: late });
+    saveHistorySoon(2000);
+  }
+
+  function readHistory() {
+    return readDoc("history").then(function (doc) { return withVisits(doc.rows, visits); });
+  }
+
+  function clearHistory() {
+    visits = [];
+    cleared += 1;
+    return changeDoc("history", function () { return { rows: [] }; });
+  }
+
+  /** The Browser's own pages in this window, never another plugin's with a lookalike path. */
+  function pages() {
+    return Array.prototype.filter.call(document.querySelectorAll("iframe"), function (f) {
+      try {
+        return PAGE_PATH.test(new URL(f.getAttribute("src") || "", window.location.href).pathname);
+      } catch (_) {
+        return false;
+      }
+    });
+  }
+
+  function tell(msg) {
+    pages().forEach(function (f) {
+      f.contentWindow.postMessage(Object.assign({ channel: CHANNEL }, msg), "*");
+    });
+  }
+
+  /** The app keeps the signed-in account's name here ("" signed out). */
+  function accountNow() {
+    try {
+      return localStorage.getItem("uefn-plugin-ui-prefs:account");
+    } catch (_) {
+      return null;
+    }
+  }
+
+  var account = null; // the one the last account event named
+
+  /** Someone signed in, out or switched: their own windows from now on. Pages opened while
+   *  nobody was signed in stay on screen; another account's close. */
+  function accountChanged(now) {
+    if (typeof now !== "string" || now === account) return;
+    var was = account === null ? accountNow() : account; // the app writes the new name after this
+    account = now;
+    era += 1;
+    cleared += 1;
+    unsaved = {};
+    windows = {};
+    visits = [];
+    tell({ type: "account", keep: was === "" });
   }
 
   /* ── Windows: the header button's list ─────────────────────────────────── */
 
   var menuEl = null;
-
-  function setPref(key, value) {
-    var patch = {};
-    patch[key] = value;
-    setPrefs(patch);
-  }
+  var menuNote = "";
 
   /** Every window: the open ones and the saved ones, newest first. */
   function browserWindows() {
-    var p = prefs();
+    var all = Object.assign({}, windows, unsaved);
     var open = listTabIds();
     var out = [];
-    Object.keys(p).forEach(function (k) {
-      if (k.indexOf(WIN_PREFIX) !== 0) return;
-      var tab = k.slice(WIN_PREFIX.length);
-      var v = p[k];
+    Object.keys(all).forEach(function (tab) {
+      var v = all[tab];
       if (tab.indexOf(TAB_PREFIX) !== 0 || !v || !Array.isArray(v.tabs) || !v.tabs.length) return;
       out.push({ tab: tab, tabs: v.tabs, active: v.active, at: +v.at || 0, open: open.indexOf(tab) >= 0 });
     });
@@ -171,7 +412,6 @@
     });
     out.sort(function (a, b) { return (b.open - a.open) || (b.at - a.at); });
     var closed = out.filter(function (w) { return !w.open; });
-    closed.slice(CLOSED_MAX).forEach(function (w) { setPref(WIN_PREFIX + w.tab, null); });
     return out.filter(function (w) { return w.open || closed.indexOf(w) < CLOSED_MAX; });
   }
 
@@ -212,8 +452,7 @@
       }
       return;
     }
-    var saved = prefs()[WIN_PREFIX + tab];
-    if (sub && saved) setPref(WIN_PREFIX + tab, Object.assign({}, saved, { active: sub }));
+    if (sub) wanted[tab] = sub;
     openWindow(tab);
   }
 
@@ -246,6 +485,12 @@
     menuEl = document.createElement("div");
     menuEl.className = "menu-pop browser-win-menu no-drag";
     menuEl.setAttribute("role", "menu");
+    if (menuNote) {
+      var note = document.createElement("p");
+      note.className = "browser-win-note";
+      note.textContent = menuNote;
+      menuEl.appendChild(note);
+    }
     wins.forEach(function (w, i) {
       var active = w.tabs.filter(function (t) { return t.id === w.active; })[0] || w.tabs[0];
       var name = w.tabs.length ? pageName(active) : "Browser";
@@ -265,7 +510,7 @@
         forget.textContent = "×";
         forget.addEventListener("click", function (e) {
           e.stopPropagation();
-          setPref(WIN_PREFIX + w.tab, null);
+          noteWindow(w.tab, null);
           openMenuAt(btn);
         });
         head.appendChild(forget);
@@ -304,6 +549,7 @@
   // The header button drops down the windows (straight to the Browser when there is none);
   // Settings is the gear in the toolbar.
   var passThrough = false;
+  var opening = false;
   function onTriggerClick(e) {
     if (passThrough) return;
     var btn = isBrowserHeaderBtn(e.target);
@@ -313,8 +559,22 @@
     e.stopImmediatePropagation();
     wrapPanelPush();
     if (menuEl) return closeMenu();
-    if (!browserWindows().length) return openBrowser();
-    openMenuAt(btn);
+    if (opening) return;
+    opening = true;
+    // Read again (another Ducky window may have changed them), but the list never waits long.
+    Promise.race([
+      readWindows().then(function () {
+        return "";
+      }, function (err) {
+        return "Saved windows can't be read yet: " + err.message;
+      }),
+      new Promise(function (yes) { setTimeout(function () { yes(""); }, 1000); }),
+    ]).then(function (note) {
+      opening = false;
+      menuNote = note;
+      if (!note && !browserWindows().length) return openBrowser();
+      openMenuAt(btn);
+    });
   }
 
   function onKey(e) {
@@ -357,7 +617,6 @@
 
   function _openSettingsBody() {
     var p = prefs();
-    var history = Array.isArray(p.history) ? p.history : [];
     settingsEl = document.createElement("div");
     settingsEl.className = "browser-settings-overlay no-drag";
     settingsEl.innerHTML =
@@ -480,7 +739,9 @@
       }));
     }
 
-    renderHistory(history);
+    readHistory().then(renderHistory, function (err) {
+      renderHistory([], "History can't be read yet: " + err.message);
+    });
 
     settingsEl.querySelector(".browser-settings-close").addEventListener("click", closeSettings);
     settingsEl.addEventListener("click", function (e) {
@@ -498,10 +759,12 @@
       });
       closeSettings();
     });
+    function historyCleared(err) {
+      if (!err) renderHistory([]);
+      setStatus(err ? "History couldn't be cleared: " + err.message : "History cleared.");
+    }
     settingsEl.querySelector("#bs-clear-history").addEventListener("click", function () {
-      setPrefs({ history: [] });
-      renderHistory([]);
-      setStatus("History cleared.");
+      clearHistory().then(function () { historyCleared(); }, historyCleared);
     });
     settingsEl.querySelector("#bs-clear-cache").addEventListener("click", function () {
       clearData("cache");
@@ -510,20 +773,19 @@
       clearData("cookies");
     });
     settingsEl.querySelector("#bs-clear-all").addEventListener("click", function () {
-      clearData("all");
-      setPrefs({ history: [] });
-      renderHistory([]);
+      clearHistory().then(function () { renderHistory([]); clearData("all"); }, historyCleared);
     });
 
     loadRuntimeInfo();
   }
 
-  function renderHistory(history) {
+  function renderHistory(history, why) {
     var box = settingsEl && settingsEl.querySelector("#bs-history");
     if (!box) return;
     box.innerHTML = "";
     if (!history.length) {
-      box.innerHTML = '<p class="browser-settings-hint">No history yet.</p>';
+      box.innerHTML = '<p class="browser-settings-hint"></p>';
+      box.firstChild.textContent = why || "No history yet.";
       return;
     }
     history.slice(0, 80).forEach(function (h) {
@@ -848,7 +1110,8 @@
       ".browser-win-count{font-size:10px;font-weight:400;color:var(--text-muted,#888);}" +
       ".browser-win-forget{padding:0 4px;border-radius:4px;color:var(--text-muted,#888);font-size:14px;line-height:1;}" +
       ".browser-win-forget:hover{background:rgba(255,255,255,.1);color:var(--text-primary,#ddd);}" +
-      ".browser-win-new{color:var(--accent, #f5c451);}";
+      ".browser-win-new{color:var(--accent, #f5c451);}" +
+      ".browser-win-note{margin:0;padding:6px 8px;font-size:11px;color:#ffb4b4;}";
     document.head.appendChild(style);
   }
 
@@ -856,40 +1119,76 @@
     openSettings();
   }
 
-  /** The Browser panel closed its last page: close its editor tab. */
+  /** The plugin's settings changed (Settings, or another account's came in): open pages follow. */
+  function onPrefsChanged(e) {
+    if (e.detail && e.detail.pluginId === PLUGIN_ID) tell({ type: "prefs" });
+  }
+
+  /** What the Browser's pages say and ask. */
   function onPanelMessage(e) {
     var d = e.data;
-    if (!d || d.channel !== "browser-plugin-boot" || d.type !== "close-editor-tab") return;
-    var frames = document.querySelectorAll("iframe");
-    var ours = false;
-    for (var i = 0; i < frames.length; i++) {
-      if (frames[i].contentWindow === e.source) {
-        ours = (frames[i].getAttribute("src") || "").indexOf("/" + PLUGIN_ID + "/ui/index.html") >= 0;
-        break;
-      }
-    }
-    if (!ours) return;
-    // The window that sent it names its own tab; an older page doesn't: the first Browser tab.
+    if (!d || d.channel !== CHANNEL) return;
+    if (!pages().some(function (f) { return f.contentWindow === e.source; })) return;
     var tab = typeof d.tab === "string" && d.tab.indexOf(TAB_PREFIX) === 0 ? d.tab : "";
-    var btn = document.querySelector(
-      (tab ? '[data-tab-id="' + cssEscape(tab) + '"]' : '[data-tab-id^="' + TAB_PREFIX + '"]') + " .editor-tab-close-btn");
-    if (btn) btn.click();
+    function reply(msg) {
+      e.source.postMessage(Object.assign({ channel: CHANNEL, id: d.id }, msg), "*");
+    }
+    function failed(err) {
+      reply({ ok: false, error: err.message });
+    }
+    if (d.type === "load") {
+      var off = cacheCall("plugin_cache_get", "shield");
+      off.catch(function () {});
+      readWindows().then(function () { return off; }).then(function (doc) {
+        // Empty, as for most people: once more, now that the windows could surely be read.
+        return doc.v ? doc : cacheCall("plugin_cache_get", "shield");
+      }).then(function (shield) {
+        var win = Object.assign({}, windows, unsaved)[tab] || null;
+        if (win && wanted[tab]) win = Object.assign({}, win, { active: wanted[tab] });
+        delete wanted[tab];
+        // Its pages load again as they were: no new visits.
+        (win ? win.tabs : []).forEach(function (t) { seen[tab + "::" + t.id] = { url: t.url, at: 0 }; });
+        reply({ ok: true, window: win, shield: shield.off || [] });
+      }).catch(failed);
+    } else if (d.type === "history") {
+      readHistory().then(function (rows) { reply({ ok: true, rows: rows }); }).catch(failed);
+    } else if (d.type === "shield" && typeof d.site === "string" && d.site) {
+      changeDoc("shield", function (doc) {
+        var off = (doc.off || []).filter(function (site) { return site !== d.site; });
+        return { off: d.off ? off.concat(d.site) : off };
+      }).then(function (doc) {
+        tell({ type: "shield", off: doc.off });
+        reply({ ok: true, off: doc.off });
+      }).catch(failed);
+    } else if (d.type === "window-state" && tab) {
+      noteWindow(tab, d.value && Array.isArray(d.value.tabs) ? d.value : null);
+    } else if (d.type === "close-editor-tab") {
+      // An older page doesn't name its tab: the first Browser tab.
+      var btn = document.querySelector(
+        (tab ? '[data-tab-id="' + cssEscape(tab) + '"]' : '[data-tab-id^="' + TAB_PREFIX + '"]') + " .editor-tab-close-btn");
+      if (btn) btn.click();
+    }
   }
 
   function attach() {
     document.addEventListener("click", onTriggerClick, true);
     document.addEventListener("keydown", onKey, true);
     window.addEventListener("ducky:browser-settings", onOpenSettingsEvent);
+    window.addEventListener("uefn-plugin-prefs", onPrefsChanged);
     window.addEventListener("message", onPanelMessage);
     wrapPanelPush();
+    // Pages that loaded before this script: what they asked and said until now reached nobody.
+    tell({ type: "hello" });
   }
 
   function cleanup() {
+    gone = true;
     closeMenu();
     closeSettings(); // also unmounts ChoiceDropdown + lifts UI cover
     document.removeEventListener("click", onTriggerClick, true);
     document.removeEventListener("keydown", onKey, true);
     window.removeEventListener("ducky:browser-settings", onOpenSettingsEvent);
+    window.removeEventListener("uefn-plugin-prefs", onPrefsChanged);
     window.removeEventListener("message", onPanelMessage);
     var css = document.getElementById("browser-plugin-boot-css");
     if (css) css.remove();

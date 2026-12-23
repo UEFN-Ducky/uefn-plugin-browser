@@ -5,6 +5,12 @@ Real Chromium browser tab inside UEFN Ducky — docs, dashboards, search, local 
 Desktop plugin for [UEFN-Ducky](https://github.com/UEFN-Ducky/UEFN-Ducky) (`browser`).
 Install or update from **Settings → Store** in the app — do not install from a zip by hand.
 
+## What it saves
+
+Each Browser window's page tabs, the history (200 pages) and the sites the ad and tracker blocker is off for stay on this PC, sealed for the signed-in Ducky account (the app's plugin cache), and are never shared with a team. `ui/boot.js` is the only code that reads or saves them; the pages (`ui/index.html`) ask it. Homepage, search engine and the other settings are plain plugin prefs. Website logins belong to the app, not to this plugin.
+
+`tests/fake_app.py` stands in for Ducky's window and saves by the app's own rules: a save the app would refuse fails the test.
+
 ## Build
 
 The Store ships this plugin compiled and signed (from 1.0.32, UEFN Ducky 1.2.357 or newer):

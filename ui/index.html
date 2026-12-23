@@ -53,9 +53,10 @@
     display: flex;
     align-items: center;
     gap: 6px;
+    /* Not its title's width: the × and the + must stay put while a page loads. */
+    width: 160px;
     min-width: 60px;
-    max-width: 200px;
-    flex: 1 1 160px;
+    flex: 0 1 auto;
     height: 28px;
     padding: 0 6px 0 10px;
     border-radius: 7px 7px 0 0;
@@ -344,6 +345,16 @@
     cursor: pointer;
   }
   .si-btn:hover { background: rgba(255,255,255,0.08); }
+  #savenote {
+    align-self: center;
+    margin-left: 8px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11px;
+    color: var(--insecure);
+  }
   #shield { position: relative; color: #4ade80; }
   #shield.off { color: inherit; opacity: 0.55; }
   #toolbar #shield[hidden] { display: none; }
@@ -358,6 +369,7 @@
   <div id="tabstrip">
     <div id="tabs" role="tablist" aria-label="Browser tabs"></div>
     <button type="button" id="newtab" title="New tab (Ctrl+T)" aria-label="New tab">+</button>
+    <span id="savenote" role="status"></span>
   </div>
   <div id="toolbar">
     <button id="back" title="Back" aria-label="Go back" disabled>
@@ -410,15 +422,16 @@
 "use strict";
 
 const CHANNEL = "uefn-plugin-ui";
+/** ui/boot.js, in Ducky's own window: it reads and saves this window's pages. */
+const BOOT = "browser-plugin-boot";
 const HOMEPAGE_DEFAULT = "https://uefnducky.org";
 const HOMEPAGE_LEGACY = "https://duckduckgo.com";
-const HISTORY_MAX = 200;
 const SUGGEST_MAX = 8;
 
 let homepage = HOMEPAGE_DEFAULT;
 let searchEngine = "duckduckgo";
 let searchCustom = "";
-/** Sites the ad and tracker blocker is off for (the shield button), kept in the prefs. */
+/** Sites the ad and tracker blocker is off for (the shield button); ui/boot.js keeps them. */
 let shieldOff = [];
 let historyCache = [];
 let suggestItems = [];
@@ -429,21 +442,10 @@ let uiCovered = false;
 let hostHoles = false;
 let suppressBlurNav = false;
 
-function isAppLoopbackUrl(url) {
-  if (!url) return false;
-  if (url.includes("/plugin-ui/")) return true;
-  try {
-    const u = new URL(url);
-    const h = (u.hostname || "").toLowerCase();
-    return h === "127.0.0.1" || h === "localhost" || h === "::1";
-  } catch (_) {
-    return false;
-  }
-}
-
 const pending = new Map();
 window.addEventListener("message", (ev) => {
   const d = ev.data;
+  if (d && d.channel === BOOT) return onBootMessage(d);
   if (!d || d.channel !== CHANNEL) return;
   if (d.id && pending.has(d.id)) {
     const { resolve, reject } = pending.get(d.id);
@@ -469,8 +471,16 @@ let activeTab = "";
 /** This Browser window's own editor tab id (`plugin:browser:browser`, `…~<id>`): what its
  *  page tabs are saved under, so the globe's list, a reopen and a restart bring them back. */
 let myTab = "";
-const WIN_PREFIX = "win:";
-let saveTimer = 0;
+/** The saved pages were read. Until then this window saves nothing: the homepage it opened
+ *  meanwhile (`filler`) would take their place. */
+let restored = false;
+let filler = "";
+let lastSaid = "";
+const RESTORE_WAIT_MS = 5000;
+/** A longer address is no page to come back to (a sign-in passing its data along). */
+const LINK_MAX = 4000;
+/** This start of the page; another account's sign-in begins a new one and the old one stops. */
+let startNo = 0;
 
 function newTabId() {
   return "t" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
@@ -490,50 +500,163 @@ function callTab(method, params = {}) {
   return call(method, Object.assign({ tab: activeTab }, params));
 }
 
+const strip = document.getElementById("tabs");
+strip.addEventListener("click", (e) => {
+  const el = e.target.closest(".ptab");
+  if (!el) return;
+  if (e.target.closest(".ptab-close")) closeTab(el.dataset.tab);
+  else activateTab(el.dataset.tab);
+});
+strip.addEventListener("auxclick", (e) => {
+  const el = e.target.closest(".ptab");
+  if (el && e.button === 1) closeTab(el.dataset.tab);
+});
+
+function newTabElement(id) {
+  const el = document.createElement("div");
+  el.className = "ptab";
+  el.dataset.tab = id;
+  el.setAttribute("role", "tab");
+  el.innerHTML = '<span class="ptab-title"></span><button type="button" class="ptab-close" aria-label="Close tab">×</button>';
+  return el;
+}
+
+/** Each page tab keeps its element while it is open: a page sends events all the time, and a
+ *  strip built anew between the press and the release of the mouse lost the click. */
 function renderTabs() {
-  const box = document.getElementById("tabs");
-  box.innerHTML = "";
-  for (const t of tabs) {
-    const el = document.createElement("div");
-    el.className = "ptab" + (t.id === activeTab ? " is-active" : "") + (t.loading ? " is-loading" : "");
-    el.setAttribute("role", "tab");
-    el.setAttribute("aria-selected", t.id === activeTab ? "true" : "false");
-    el.title = t.title || t.url || "New tab";
-    el.innerHTML = '<span class="ptab-title"></span><button type="button" class="ptab-close" aria-label="Close tab">×</button>';
-    el.querySelector(".ptab-title").textContent = t.title || hostnameOf(t.url) || "New tab";
-    el.addEventListener("click", () => activateTab(t.id));
-    el.addEventListener("auxclick", (e) => { if (e.button === 1) closeTab(t.id); });
-    el.querySelector(".ptab-close").addEventListener("click", (e) => {
-      e.stopPropagation();
-      closeTab(t.id);
-    });
-    box.appendChild(el);
+  const had = new Map();
+  for (const el of [...strip.children]) {
+    if (tabById(el.dataset.tab)) had.set(el.dataset.tab, el);
+    else el.remove();
   }
+  tabs.forEach((t, i) => {
+    const el = had.get(t.id) || newTabElement(t.id);
+    const name = t.title || hostnameOf(t.url) || "New tab";
+    if (el.firstChild.textContent !== name) el.firstChild.textContent = name;
+    el.title = t.title || t.url || "New tab";
+    el.classList.toggle("is-active", t.id === activeTab);
+    el.classList.toggle("is-loading", !!t.loading);
+    el.setAttribute("aria-selected", String(t.id === activeTab));
+    if (strip.children[i] !== el) strip.insertBefore(el, strip.children[i] || null);
+  });
   saveWindow();
 }
 
-/** Remember this window's page tabs. No page left: the window is forgotten, at once (the
- *  editor tab closes right after). */
+/** Tell ui/boot.js what is open here, to save it. No page left: it forgets this window. */
 function saveWindow() {
-  if (!myTab) return;
-  clearTimeout(saveTimer);
-  const pages = tabs.filter((t) => t.url && t.url !== "about:blank");
+  if (!myTab || !restored) return;
+  for (const t of tabs) if (/^https?:/i.test(t.url) && t.url.length <= LINK_MAX) t.link = t.url;
+  const pages = tabs.filter((t) => t.link);
   const value = pages.length
-    ? { tabs: pages.map((t) => ({ id: t.id, url: t.url, title: t.title || "" })), active: activeTab, at: Date.now() }
+    ? { tabs: pages.map((t) => ({ id: t.id, url: t.link, title: String(t.title || "").slice(0, 200) })), active: activeTab }
     : null;
-  const save = () => call("prefs.set", { id: WIN_PREFIX + myTab, value }).catch(() => {});
-  if (!value) save();
-  else saveTimer = setTimeout(save, 300);
+  const said = JSON.stringify(value);
+  if (said === lastSaid) return;
+  lastSaid = said;
+  parent.postMessage({ channel: BOOT, type: "window-state", tab: myTab, value }, "*");
 }
 
-async function savedWindow() {
-  if (!myTab) return null;
+const STARTING = "Ducky is still starting.";
+
+function askBoot(type, params = {}) {
+  return request({ channel: BOOT, type, ...params }, 15000, STARTING);
+}
+
+function within(ms, work) {
+  return Promise.race([work, new Promise((_, no) => setTimeout(() => no(new Error(STARTING)), Math.max(ms, 0)))]);
+}
+
+function onBootMessage(d) {
+  const waiting = d.id && pending.get(d.id);
+  if (waiting) {
+    pending.delete(d.id);
+    if (d.ok) waiting.resolve(d);
+    else waiting.reject(new Error(d.error || "not answered"));
+  } else if (d.type === "hello") {
+    // It started after this page: what it was asked and told until now reached nobody.
+    for (const { msg } of pending.values()) if (msg.channel === BOOT) parent.postMessage(msg, "*");
+    lastSaid = "";
+    saveWindow();
+  } else if (d.type === "save-error") {
+    note(d.error ? "Tabs couldn't be saved: " + d.error : "");
+  } else if (d.type === "shield") {
+    setShield(d.off);
+  } else if (d.type === "prefs") {
+    loadPrefs();
+  } else if (d.type === "account") {
+    accountChanged(d.keep === true);
+  }
+}
+
+function note(text) {
+  const el = document.getElementById("savenote");
+  el.textContent = text;
+  el.title = text;
+}
+
+/** Another account's windows from now on. Its own pages stay (`keep`: they were opened while
+ *  nobody was signed in) or close with the account they belong to. */
+async function accountChanged(keep) {
+  restored = false;
+  lastSaid = "";
+  filler = "";
+  note("");
+  if (!keep) {
+    const gone = tabs.splice(0).filter((t) => !t.asleep);
+    activeTab = "";
+    renderTabs();
+    await Promise.all(gone.map((t) => call("browser.close", { tab: t.id }).catch(() => {})));
+  }
+  boot(0);
+}
+
+/** The window as it was: its saved pages first, asleep until shown (one page loads, not every
+ *  one), then what is open now. `panes`: native pages still there after a reload. */
+function restoreTabs(saved, panes) {
+  const open = new Map(panes.map((p) => [subOf(p.pane_id), {
+    id: subOf(p.pane_id), url: p.url || "", title: p.title || "", loading: !!p.loading, state: p,
+  }]));
+  for (const t of tabs) open.set(t.id, t);
+  const all = new Map();
+  for (const s of (saved && saved.tabs) || []) {
+    if (!s || !TAB_ID.test(String(s.id))) continue;
+    all.set(s.id, open.get(s.id)
+      || { id: s.id, url: String(s.url || ""), title: String(s.title || ""), loading: false, asleep: true });
+  }
+  for (const [id, t] of open) if (!all.has(id)) all.set(id, t);
+  tabs.splice(0, tabs.length, ...all.values());
+}
+
+/** This window's saved pages (null: none). The sites the blocker is off for come along and go
+ *  to the launcher before a page opens: it forgets them when Ducky closes. */
+async function loadSaved() {
+  const { window: saved, shield } = await askBoot("load", { tab: myTab });
+  setShield(shield);
+  await sendShield();
+  return saved;
+}
+
+/** The saved pages couldn't be read at the start: until they can, ask again. */
+async function restoreLater(start = startNo, wait = 2000) {
+  if (restored || start !== startNo) return;
   try {
-    const res = await call("prefs.get", { id: WIN_PREFIX + myTab });
-    const v = res && res.value;
-    return v && Array.isArray(v.tabs) ? v : null;
-  } catch (_) {
-    return null;
+    const saved = await loadSaved();
+    if (restored || start !== startNo) return;
+    restored = true;
+    note("");
+    restoreTabs(saved, []);
+    // The homepage opened in their place goes, unless the person went on from it or types there.
+    const spare = saved && tabById(filler);
+    filler = "";
+    if (spare && !(spare.state || {}).can_back && !urlFocused) {
+      if (activeTab === spare.id) activateTab(tabById(saved.active) ? saved.active : tabs[0].id);
+      closeTab(spare.id);
+    }
+    renderTabs();
+  } catch (err) {
+    if (start !== startNo) return;
+    note("Your saved tabs can't be read yet. " + err.message);
+    setTimeout(() => restoreLater(start, Math.min(wait * 1.5, 10000)), wait);
   }
 }
 
@@ -579,7 +702,10 @@ function loadTab(t) {
       if (state && state.ok === false) throw new Error(state.error || "open failed");
       // An app before `browser.tabs` named the tab: the page's pane id does.
       const pid = state && typeof state.pane_id === "string" ? state.pane_id : "";
-      if (!myTab && pid.includes("::")) myTab = pid.slice(0, pid.indexOf("::"));
+      if (!myTab && pid.includes("::")) {
+        myTab = pid.slice(0, pid.indexOf("::"));
+        restoreLater();
+      }
       if (state) onPaneState(Object.assign({}, state, { pane_id: pid || "::" + t.id }));
     })
     .catch((err) => {
@@ -598,9 +724,11 @@ function closeTab(id) {
   if (activeTab === id) {
     activeTab = "";
     const next = tabs[i] || tabs[i - 1];
-    if (next) activateTab(next.id);
+    if (next) return activateTab(next.id);
+    renderTabs(); // forgets the window, before its editor tab is gone
     // Last page closed: shell.boot (ui/boot.js) closes the Browser editor tab.
-    else parent.postMessage({ channel: "browser-plugin-boot", type: "close-editor-tab", tab: myTab }, "*");
+    parent.postMessage({ channel: BOOT, type: "close-editor-tab", tab: myTab }, "*");
+    return;
   }
   renderTabs();
 }
@@ -624,16 +752,21 @@ function showSnapshot(data) {
 }
 
 function call(method, params = {}) {
+  return request({ channel: CHANNEL, method, params }, 6000);
+}
+
+function request(msg, waitMs, late = "bridge timeout") {
   const id = (crypto.randomUUID && crypto.randomUUID()) || String(Math.random());
+  msg.id = id;
   return new Promise((resolve, reject) => {
-    pending.set(id, { resolve, reject });
-    parent.postMessage({ channel: CHANNEL, id, method, params }, "*");
+    pending.set(id, { resolve, reject, msg });
+    parent.postMessage(msg, "*");
     setTimeout(() => {
       if (pending.has(id)) {
         pending.delete(id);
-        reject(new Error("bridge timeout"));
+        reject(new Error(late));
       }
-    }, 6000);
+    }, waitMs);
   });
 }
 
@@ -845,10 +978,6 @@ function paintTab(t) {
     els.notice.classList.remove("failed");
     if (s.ready) els.notice.classList.add("hidden");
   }
-  if (currentUrl && currentUrl !== "about:blank" && !isAppLoopbackUrl(currentUrl)) {
-    call("prefs.set", { id: "lastUrl", value: currentUrl }).catch(() => {});
-    pushHistory(currentUrl, s.title || "");
-  }
 }
 
 /** The site of the page on screen, as the shield list keeps it (no `www.`), or "". */
@@ -874,32 +1003,23 @@ function paintShield(blocked) {
     : `${blocked > 0 ? blocked : "No"} ads and trackers blocked on this page. Click if ${site} doesn't work right.`;
 }
 
-/** Tell the launcher which sites the blocker is off for (it forgets them when Ducky closes). */
+/** Tell the launcher which sites the blocker is off for. */
 function sendShield() {
   return callTab("browser.command", { command: "shield", off: shieldOff }).catch(() => {});
 }
 
-function pushHistory(url, title) {
-  call("prefs.get", { id: "history" })
-    .then((res) => {
-      let list = Array.isArray(res && res.value) ? res.value.slice() : [];
-      list = list.filter((h) => h && h.url !== url);
-      list.unshift({ url, title: title || url, at: Date.now() });
-      if (list.length > HISTORY_MAX) list = list.slice(0, HISTORY_MAX);
-      historyCache = list;
-      return call("prefs.set", { id: "history", value: list });
-    })
-    .catch(() => {});
+function setShield(off) {
+  shieldOff = (Array.isArray(off) ? off : []).filter((h) => typeof h === "string");
+  const t = tabById(activeTab);
+  if (t && t.state) paintShield(t.state.blocked);
 }
 
 function refreshHistoryCache() {
-  return call("prefs.get", { id: "history" })
-    .then((res) => {
-      historyCache = Array.isArray(res && res.value) ? res.value : [];
+  return askBoot("history")
+    .then((d) => {
+      historyCache = Array.isArray(d.rows) ? d.rows : [];
     })
-    .catch(() => {
-      historyCache = [];
-    });
+    .catch(() => {}); // can't be read yet: what is known stays
 }
 
 function searchUrl(query) {
@@ -1002,7 +1122,10 @@ function renderSuggest() {
 
 function openSuggestFor(query) {
   suggestItems = filterHistory(query);
-  suggestIndex = suggestItems.length ? 0 : -1;
+  // Enter goes where the person typed. Only the start of a site's name ("you") picks the first row.
+  const q = (query || "").trim().toLowerCase();
+  const starts = /^[a-z0-9-]+$/.test(q) && suggestItems.length && hostnameOf(suggestItems[0].url).toLowerCase().startsWith(q);
+  suggestIndex = starts ? 0 : -1;
   renderSuggest();
 }
 
@@ -1011,6 +1134,7 @@ function navigateTo(url) {
   if (!target) return;
   closeSuggest();
   if (uiCovered) setUiCover(false);
+  if (!activeTab) return openTab(target); // still starting: the saved tabs join this one
   els.url.value = target;
   currentUrl = target;
   paintSecurity(target);
@@ -1041,8 +1165,11 @@ els.home.addEventListener("click", () => navigateTo(homepage));
 els.shield.addEventListener("click", async () => {
   const site = shieldSite();
   if (!site) return;
-  shieldOff = shieldOff.includes(site) ? shieldOff.filter((h) => h !== site) : [...shieldOff, site];
-  call("prefs.set", { id: "shieldOff", value: shieldOff }).catch(() => {});
+  const off = !shieldOff.includes(site);
+  shieldOff = off ? [...shieldOff, site] : shieldOff.filter((h) => h !== site);
+  askBoot("shield", { site, off })
+    .then(sendShield) // the whole saved list, with what other Browser windows turned off
+    .catch((err) => note("This choice couldn't be saved: " + err.message));
   await sendShield();
   paintShield(0);
   callTab("browser.command", { command: "reload" }).catch(() => {});
@@ -1063,7 +1190,8 @@ els.url.addEventListener("focus", () => {
   lastRectKey = "";
   reportBounds();
   els.url.select();
-  refreshHistoryCache().then(() => openSuggestFor(els.url.value));
+  if (historyCache.length) openSuggestFor(els.url.value);
+  refreshHistoryCache().then(() => { if (urlFocused) openSuggestFor(els.url.value); });
 });
 els.url.addEventListener("blur", () => {
   setTimeout(() => {
@@ -1100,7 +1228,7 @@ els.url.addEventListener("keydown", (e) => {
   }
   if (e.key === "ArrowUp" && suggestOpen && suggestItems.length) {
     e.preventDefault();
-    suggestIndex = (suggestIndex - 1 + suggestItems.length) % suggestItems.length;
+    suggestIndex = (suggestIndex > 0 ? suggestIndex : suggestItems.length) - 1;
     renderSuggest();
     return;
   }
@@ -1228,34 +1356,28 @@ function healHiddenPage() {
 setInterval(healHiddenPage, HEAL_EVERY_MS);
 
 async function loadPrefs() {
+  let prefs;
   try {
-    const home = await call("prefs.get", { id: "homepage" });
-    if (home && typeof home.value === "string" && home.value.trim()) {
-      homepage = home.value.trim().replace(/\/+$/, "") || HOMEPAGE_DEFAULT;
-      // Ship moved off DuckDuckGo — rewrite the old default once so Home isn't stuck.
-      if (homepage === HOMEPAGE_LEGACY || homepage === "http://duckduckgo.com") {
-        homepage = HOMEPAGE_DEFAULT;
-        call("prefs.set", { id: "homepage", value: homepage }).catch(() => {});
-      }
-    }
-  } catch (_) { /* first run */ }
-  try {
-    const se = await call("prefs.get", { id: "searchEngine" });
-    if (se && typeof se.value === "string" && se.value) searchEngine = se.value;
-  } catch (_) { /* first run */ }
-  try {
-    const sc = await call("prefs.get", { id: "searchCustom" });
-    if (sc && typeof sc.value === "string") searchCustom = sc.value;
-  } catch (_) { /* first run */ }
-  try {
-    const so = await call("prefs.get", { id: "shieldOff" });
-    if (so && Array.isArray(so.value)) shieldOff = so.value.filter((h) => typeof h === "string");
-  } catch (_) { /* first run */ }
-  await sendShield();
-  await refreshHistoryCache();
+    prefs = (await call("prefs.get")).prefs || {};
+  } catch (_) {
+    return; // no answer: what is set stays
+  }
+  const text = (id) => (typeof prefs[id] === "string" ? prefs[id].trim() : "");
+  homepage = text("homepage").replace(/\/+$/, "") || HOMEPAGE_DEFAULT;
+  // Ship moved off DuckDuckGo — rewrite the old default once so Home isn't stuck.
+  if (homepage === HOMEPAGE_LEGACY || homepage === "http://duckduckgo.com") {
+    homepage = HOMEPAGE_DEFAULT;
+    call("prefs.set", { id: "homepage", value: homepage }).catch(() => {});
+  }
+  searchEngine = text("searchEngine") || "duckduckgo";
+  searchCustom = text("searchCustom");
+  // Kept here until 1.0.53: the last address visited is nobody's setting.
+  for (const id of ["lastUrl", "history", "shieldOff"]) {
+    if (prefs[id] != null) call("prefs.set", { id, value: null }).catch(() => {});
+  }
 }
 
-async function boot(attempt) {
+async function boot(attempt, since = Date.now(), start = ++startNo) {
   try {
     closeSuggest();
     closeSiteInfo();
@@ -1268,26 +1390,33 @@ async function boot(attempt) {
     if (open && typeof open.tab === "string" && open.tab) myTab = open.tab;
     const panes = ((open && open.panes) || []).filter((p) => TAB_ID.test(subOf(p.pane_id)));
     panes.sort((a, b) => (subOf(a.pane_id) < subOf(b.pane_id) ? -1 : 1));
-    if (!tabs.length) {
-      // Reload: the pages still open on the host. Reopen or restart: the window's saved
-      // tabs, asleep until shown (one page loads, not every one).
-      const saved = await savedWindow();
-      const paneTab = (p) => ({ id: subOf(p.pane_id), url: p.url || "", title: p.title || "", loading: !!p.loading, state: p });
-      const live = new Map(panes.map((p) => [subOf(p.pane_id), p]));
-      for (const s of saved ? saved.tabs : []) {
-        if (!s || !TAB_ID.test(String(s.id)) || tabById(s.id)) continue;
-        const p = live.get(s.id);
-        tabs.push(p ? paneTab(p) : { id: s.id, url: String(s.url || ""), title: String(s.title || ""), loading: false, asleep: true });
+    if (!restored) {
+      let saved = null;
+      let why = "";
+      try {
+        if (myTab) saved = await within(since + RESTORE_WAIT_MS - Date.now(), loadSaved());
+        else why = "no tab"; // an app before `browser.tabs` named it: loadTab learns it
+      } catch (err) {
+        // Not "nothing saved": asked again, then the Browser starts without them (restoreLater).
+        if (Date.now() - since < RESTORE_WAIT_MS) throw err;
+        why = err.message;
       }
-      for (const p of panes) if (!tabById(subOf(p.pane_id))) tabs.push(paneTab(p));
+      if (start !== startNo) return;
+      restored = !why;
+      const had = !!activeTab;
+      restoreTabs(saved, panes);
       if (!tabs.length) {
-        openTab(homepage || HOMEPAGE_DEFAULT);
+        const id = openTab(homepage || HOMEPAGE_DEFAULT);
+        if (why) filler = id;
+      } else if (had) {
+        renderTabs();
       } else {
         const shown = panes.find((p) => p.visible);
         const pick = (shown && subOf(shown.pane_id)) || (saved && tabById(saved.active) ? saved.active : tabs[tabs.length - 1].id);
         for (const t of tabs) if (!t.asleep) call("browser.open", { tab: t.id, url: "" }).catch(() => {});
         activateTab(pick);
       }
+      if (why && myTab) restoreLater();
     }
     // Second tick after layout — first rect is often 0×0 and left the pane invisible.
     requestAnimationFrame(() => {
@@ -1299,8 +1428,9 @@ async function boot(attempt) {
       }, 100);
     });
   } catch (err) {
+    if (start !== startNo) return;
     if (attempt < 20) {
-      setTimeout(() => boot(attempt + 1), 500);
+      setTimeout(() => boot(attempt + 1, since, start), 500);
     } else {
       els.notice.textContent =
         "Browser pane unavailable — update UEFN Ducky to a build with native browser panes. (" +

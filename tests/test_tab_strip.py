@@ -1,168 +1,183 @@
-"""The Browser page's tab strip, run in Edge against a fake Ducky host bridge."""
+"""The Browser page's tab strip, run in Edge inside a stand-in for Ducky's window."""
 
 from __future__ import annotations
 
-from pathlib import Path
-
-import pytest
-
-PAGE = Path(__file__).resolve().parents[1] / "ui" / "index.html"
-
-# Stands in for Ducky: answers the page's bridge calls and records them.
-FAKE_HOST = r"""
-window.__calls = [];
-window.__prefs = window.__prefs || {};
-window.parent = { postMessage(msg) {
-  if (msg && msg.channel === "browser-plugin-boot") window.__calls.push({ method: msg.type, params: {} });
-  if (!msg || !msg.method) return;
-  window.__calls.push({ method: msg.method, params: msg.params });
-  const p = msg.params || {};
-  let result = { ok: true };
-  if (msg.method === "browser.tabs") result = { ok: true, tab: "B", panes: [] };
-  if (msg.method === "browser.open") result = { ok: true, pane_id: "B::" + p.tab, url: p.url, ready: true, title: "" };
-  if (msg.method === "prefs.get") result = { value: p.id in window.__prefs ? window.__prefs[p.id] : null };
-  if (msg.method === "prefs.set") window.__prefs[p.id] = p.value;
-  setTimeout(() => window.postMessage({ channel: msg.channel, id: msg.id, ok: true, result }, "*"), 0);
-} };
-"""
+from fake_app import HOME, MAIN, ducky
 
 
-def _tabs(page) -> list[str]:
-    return page.eval_on_selector_all(".ptab", "els => els.map(e => e.className.includes('is-active') ? '*' : '-')")
+def _marks(tab) -> list[str]:
+    return tab.eval_on_selector_all(".ptab", "els => els.map(e => e.className.includes('is-active') ? '*' : '-')")
 
 
-def _launch(pw):
-    try:
-        return pw.chromium.launch(channel="msedge")
-    except Exception as exc:  # no Edge / browser on this machine
-        pytest.skip(f"no browser: {exc}")
-
-
-def _opened(page) -> list[str]:
-    return [c["params"]["tab"] for c in page.evaluate("window.__calls")
-            if c["method"] == "browser.open" and c["params"].get("url")]
+def _wait_tabs(tab, count: int) -> None:
+    tab.wait_for_function("n => document.querySelectorAll('.ptab').length === n", arg=count)
 
 
 def test_a_reopened_window_brings_back_its_tabs_and_loads_only_the_one_shown() -> None:
-    sync_api = pytest.importorskip("playwright.sync_api")
-    with sync_api.sync_playwright() as pw:
-        browser = _launch(pw)
-        page = browser.new_page()
-        page.add_init_script("window.__prefs = {'win:B': {active: 'p2', tabs: ["
-                             "{id: 'p1', url: 'https://a.com/', title: 'A'}, {id: 'p2', url: 'https://b.com/', title: 'B'}]}};")
-        page.add_init_script(FAKE_HOST)
-        page.goto(PAGE.as_uri())
-        page.wait_for_function("document.querySelectorAll('.ptab').length === 2")
-        assert _tabs(page) == ["-", "*"]
-        assert page.eval_on_selector_all(".ptab-title", "els => els.map(e => e.textContent)") == ["A", "B"]
-        page.wait_for_function("window.__calls.some(c => c.method === 'browser.open')")
-        assert _opened(page) == ["p2"]  # the tab left asleep makes no page until it is shown
+    saved = {"v": 1, "windows": {MAIN: {"active": "p2", "at": 1, "tabs": [
+        {"id": "p1", "url": "https://a.com/", "title": "A"}, {"id": "p2", "url": "https://b.com/", "title": "B"}]}}}
+    with ducky(saved={"windows": saved}) as app:
+        app.wait_strip(["A", "*B"])
+        app.page.wait_for_timeout(200)
+        assert app.loaded() == ["https://b.com/"]  # the tab left asleep makes no page until it is shown
 
-        page.click(".ptab >> nth=0")
-        page.wait_for_function("window.__calls.filter(c => c.method === 'browser.open' && c.params.url).length === 2")
-        assert _opened(page) == ["p2", "p1"]
-        assert [c["params"]["url"] for c in page.evaluate("window.__calls")
-                if c["method"] == "browser.open" and c["params"]["tab"] == "p1"] == ["https://a.com/"]
+        tab = app.tab()
+        tab.click(".ptab >> nth=0")
+        app.wait_strip(["*A", "B"])
+        app.page.wait_for_timeout(200)
+        assert app.loaded() == ["https://b.com/", "https://a.com/"]
 
         # Every change is saved under the window; closing its last page forgets it.
-        page.wait_for_function("window.__prefs['win:B'] && window.__prefs['win:B'].active === 'p1'")
-        page.click(".ptab.is-active .ptab-close")
-        page.wait_for_function("window.__prefs['win:B'].tabs.length === 1")
-        page.click(".ptab.is-active .ptab-close")
-        page.wait_for_function("window.__prefs['win:B'] === null")
-        browser.close()
+        def window() -> dict:
+            return app.saved("windows")["windows"].get(MAIN) or {"active": None, "tabs": []}
+
+        app.wait_saved(lambda: window()["active"] == "p1")
+        tab.click(".ptab.is-active .ptab-close")
+        app.wait_saved(lambda: [t["id"] for t in window()["tabs"]] == ["p2"])
+        tab.click(".ptab.is-active .ptab-close")
+        app.wait_saved(lambda: not window()["tabs"])
 
 
 def test_the_shield_shows_blocked_count_and_turns_blocking_off_per_site() -> None:
-    sync_api = pytest.importorskip("playwright.sync_api")
-    with sync_api.sync_playwright() as pw:
-        browser = _launch(pw)
-        page = browser.new_page()
-        page.add_init_script("window.__prefs = {shieldOff: ['news.com']};")
-        page.add_init_script(FAKE_HOST)
-        page.goto(PAGE.as_uri())
-        # The saved sites reach the launcher at start.
-        page.wait_for_function("window.__calls.some(c => c.method === 'browser.command' && c.params.command === 'shield'"
-                               " && c.params.off.join() === 'news.com')")
-        page.wait_for_function("window.__calls.some(c => c.method === 'browser.open')")
-        tab = next(c["params"]["tab"] for c in page.evaluate("window.__calls") if c["method"] == "browser.open")
+    with ducky(saved={"shield": {"v": 1, "off": ["news.com"]}}) as app:
+        app.wait_strip(["*UEFNDUCKY"])
+        tab = app.tab()
+        calls = [(c["method"], c["params"]) for c in app.page.evaluate("window.__calls")]
+        # The saved sites reach the launcher before the first page opens.
+        first = next(i for i, (method, p) in enumerate(calls) if p.get("command") == "shield")
+        assert calls[first][1]["off"] == ["news.com"]
+        assert first < next(i for i, (method, _) in enumerate(calls) if method == "browser.open")
+        pane = f"{MAIN}::{app.calls('browser.open')[0]['tab']}"
 
-        def state(url: str, blocked: int) -> None:
-            page.evaluate("([t, u, b]) => window.postMessage({channel: 'uefn-plugin-ui', event: {type: 'browser_pane_state',"
-                          " pane_id: 'B::' + t, url: u, ready: true, blocked: b}}, '*')", [tab, url, blocked])
+        def state(url: str, blocked: int | None) -> None:
+            app.push({"type": "browser_pane_state", "pane_id": pane, "url": url, "ready": True, "blocked": blocked})
 
         # An app without the blocker sends no count: the button stays hidden.
         state("https://www.news.com/", None)
         shown = "getComputedStyle(document.getElementById('shield')).display !== 'none'"
-        page.wait_for_function(f"!({shown})")
+        tab.wait_for_function(f"!({shown})")
         state("https://www.news.com/story", 3)
-        page.wait_for_function(shown)
-        page.wait_for_function("document.getElementById('shield').classList.contains('off')")
+        tab.wait_for_function(shown)
+        tab.wait_for_function("document.getElementById('shield').classList.contains('off')")
         state("https://shop.com/", 5)
-        page.wait_for_function("!document.getElementById('shield').classList.contains('off')"
-                               " && document.getElementById('shield-count').textContent === '5'")
+        tab.wait_for_function("!document.getElementById('shield').classList.contains('off')"
+                              " && document.getElementById('shield-count').textContent === '5'")
 
-        page.click("#shield")
-        page.wait_for_function("(window.__prefs.shieldOff || []).join() === 'news.com,shop.com'")
-        page.wait_for_function("window.__calls.some(c => c.method === 'browser.command' && c.params.command === 'reload')")
-        sent = [c["params"]["off"] for c in page.evaluate("window.__calls")
-                if c["method"] == "browser.command" and c["params"]["command"] == "shield"]
-        assert sent[-1] == ["news.com", "shop.com"]
-        browser.close()
+        tab.click("#shield")
+        app.wait_saved(lambda: app.saved("shield")["off"] == ["news.com", "shop.com"])
+        app.page.wait_for_function("window.__calls.some(c => c.params.command === 'reload')")
+        assert [p["off"] for p in app.calls("browser.command") if p["command"] == "shield"][-1] == ["news.com", "shop.com"]
+
+        app.restart()  # still off for them
+        app.page.wait_for_function("window.__calls.some(c => c.params.command === 'shield' && c.params.off.length === 2)")
+
+
+def _two_tabs(app) -> tuple:
+    """The homepage and a second page tab, both loaded; the page, and the first one's native page."""
+    tab = app.tab()
+    app.wait_strip(["*UEFNDUCKY"])
+    tab.click("#newtab")
+    app.wait_strip(["UEFNDUCKY", "*UEFNDUCKY"])
+    app.page.wait_for_timeout(200)
+    return tab, f"{MAIN}::{app.calls('browser.open')[0]['tab']}"
+
+
+def _titled(app, pane: str, title: str) -> None:
+    app.push({"type": "browser_pane_state", "pane_id": pane, "url": HOME, "title": title, "ready": True, "loading": False})
+
+
+def test_a_page_event_between_press_and_release_never_loses_the_click() -> None:
+    with ducky() as app:
+        tab, pane = _two_tabs(app)
+        box = tab.wait_for_selector(".ptab-close >> nth=0").bounding_box()
+        app.page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        app.page.mouse.down()
+        _titled(app, pane, "New title")
+        app.wait_strip(["New title", "*UEFNDUCKY"])
+        app.page.mouse.up()
+        app.wait_strip(["*UEFNDUCKY"])
+
+
+def test_a_longer_title_moves_nothing_under_the_mouse() -> None:
+    with ducky() as app:
+        tab, pane = _two_tabs(app)
+        spots = "[...document.querySelectorAll('.ptab-close, #newtab')].map(e => Math.round(e.getBoundingClientRect().x))"
+        before = tab.evaluate(spots)
+        _titled(app, pane, "A page with a title much longer than the one it had")
+        app.wait_strip(["A page with a title much longer than the one it had", "*UEFNDUCKY"])
+        assert tab.evaluate(spots) == before
+        # Many tabs still share the strip instead of running out of it.
+        for n in range(3, 13):
+            tab.click("#newtab")
+            _wait_tabs(tab, n)
+        assert tab.evaluate("document.querySelector('#newtab').getBoundingClientRect().right <= innerWidth")
+
+
+def test_a_page_that_blinks_its_title_keeps_its_tab_element() -> None:
+    with ducky() as app:
+        tab, pane = _two_tabs(app)
+        app.page.wait_for_timeout(2500)
+        app.disk.saves.clear()
+        tab.evaluate("document.querySelector('.ptab').mine = true")
+        for n in range(50):
+            _titled(app, pane, f"({n % 2}) Chat")
+        app.wait_strip(["(1) Chat", "*UEFNDUCKY"])
+        app.page.wait_for_timeout(700)
+        assert tab.evaluate("document.querySelector('.ptab').mine") is True
+        assert app.disk.saves.count("windows") <= 1
+
+
+def test_a_tab_closes_with_a_middle_click_and_with_the_keyboard() -> None:
+    with ducky() as app:
+        tab, _ = _two_tabs(app)
+        tab.click("#newtab")
+        _wait_tabs(tab, 3)
+        tab.click(".ptab >> nth=0", button="middle")
+        _wait_tabs(tab, 2)
+        assert _marks(tab) == ["-", "*"]
+        tab.press("#newtab", "Control+w")
+        _wait_tabs(tab, 1)
+        assert _marks(tab) == ["*"]
 
 
 def test_page_tabs_open_switch_close_and_follow_agents() -> None:
-    sync_api = pytest.importorskip("playwright.sync_api")
-    with sync_api.sync_playwright() as pw:
-        browser = _launch(pw)
-        page = browser.new_page()
-        page.add_init_script(FAKE_HOST)
-        page.goto(PAGE.as_uri())
-        page.wait_for_function("document.querySelectorAll('.ptab').length === 1")
-        assert _tabs(page) == ["*"]
+    with ducky() as app:
+        tab = app.tab()
+        _wait_tabs(tab, 1)
+        assert _marks(tab) == ["*"]
 
-        page.click("#newtab")
-        page.wait_for_function("document.querySelectorAll('.ptab').length === 2")
-        assert _tabs(page) == ["-", "*"]
-        opened = [c["params"]["tab"] for c in page.evaluate("window.__calls") if c["method"] == "browser.open"]
+        tab.click("#newtab")
+        _wait_tabs(tab, 2)
+        assert _marks(tab) == ["-", "*"]
+        app.page.wait_for_function("window.__calls.filter(c => c.method === 'browser.open').length === 2")
+        opened = [p["tab"] for p in app.calls("browser.open")]
         assert len(set(opened)) == 2
         # The tab left behind is hidden on the host; the new one is pinned visible.
-        bounds = [c["params"] for c in page.evaluate("window.__calls") if c["method"] == "browser.bounds"]
-        assert any(b["tab"] == opened[0] and b["visible"] is False for b in bounds)
-        page.wait_for_function(
-            f"window.__calls.some(c => c.method === 'browser.bounds' && c.params.tab === '{opened[1]}'"
-            " && c.params.visible)")
+        assert any(b["tab"] == opened[0] and b["visible"] is False for b in app.calls("browser.bounds"))
+        app.page.wait_for_function("id => window.__calls.some(c => c.method === 'browser.bounds'"
+                                   " && c.params.tab === id && c.params.visible)", arg=opened[1])
 
-        page.click(".ptab >> nth=0")
-        assert _tabs(page) == ["*", "-"]
+        tab.click(".ptab >> nth=0")
+        assert _marks(tab) == ["*", "-"]
 
         # An agent's browser_new_tab / browser_close_tab arrive as tab commands.
-        page.evaluate("window.postMessage({channel: 'uefn-plugin-ui', event: {type: 'browser_tab_command',"
-                      " action: 'new', tab: 'agent1', url: 'https://x.com'}}, '*')")
-        page.wait_for_function("document.querySelectorAll('.ptab').length === 3")
-        assert _tabs(page) == ["-", "-", "*"]
-        page.evaluate("window.postMessage({channel: 'uefn-plugin-ui', event: {type: 'browser_tab_command',"
-                      " action: 'close', tab: 'agent1'}}, '*')")
-        page.wait_for_function("document.querySelectorAll('.ptab').length === 2")
-        assert any(c["method"] == "browser.close" and c["params"]["tab"] == "agent1"
-                   for c in page.evaluate("window.__calls"))
+        app.push({"type": "browser_tab_command", "pane_id": MAIN, "action": "new", "tab": "agent1", "url": "https://x.com"})
+        _wait_tabs(tab, 3)
+        assert _marks(tab) == ["-", "-", "*"]
+        app.push({"type": "browser_tab_command", "pane_id": MAIN, "action": "close", "tab": "agent1"})
+        _wait_tabs(tab, 2)
+        app.page.wait_for_function("window.__calls.some(c => c.method === 'browser.close' && c.params.tab === 'agent1')")
 
         # A popup from a page opens as a page tab here, not a new Ducky tab.
-        page.evaluate("window.postMessage({channel: 'uefn-plugin-ui', event: {type: 'browser_pane_new_window',"
-                      " pane_id: 'B::x', url: 'https://example.com'}}, '*')")
-        page.wait_for_function("document.querySelectorAll('.ptab').length === 3")
+        app.push({"type": "browser_pane_new_window", "pane_id": f"{MAIN}::x", "url": "https://example.com"})
+        _wait_tabs(tab, 3)
 
         # The host's snapshot stands in for the page while Ducky UI covers it.
-        page.evaluate("window.postMessage({channel: 'uefn-plugin-ui', event: {type: 'browser_pane_snapshot',"
-                      " data: 'data:image/gif;base64,R0lGODlhAQABAAAAACw='}}, '*')")
-        page.wait_for_function("document.getElementById('snap').classList.contains('is-on')")
-        page.evaluate("window.postMessage({channel: 'uefn-plugin-ui', event: {type: 'browser_pane_snapshot',"
-                      " data: ''}}, '*')")
-        page.wait_for_function("!document.getElementById('snap').classList.contains('is-on')")
+        for data, on in (("data:image/gif;base64,R0lGODlhAQABAAAAACw=", True), ("", False)):
+            tab.evaluate("data => window.postMessage({channel: 'uefn-plugin-ui', event: {type: 'browser_pane_snapshot', data}}, '*')", data)
+            tab.wait_for_function("on => document.getElementById('snap').classList.contains('is-on') === on", arg=on)
 
-        # Closing the last tab asks shell.boot to close the Browser editor tab.
+        # Closing the last tab closes the Browser editor tab.
         for _ in range(3):
-            page.click(".ptab.is-active .ptab-close")
-        page.wait_for_function("document.querySelectorAll('.ptab').length === 0")
-        assert [c for c in page.evaluate("window.__calls") if c["method"] == "close-editor-tab"]
-        browser.close()
+            tab.click(".ptab.is-active .ptab-close")
+        app.page.wait_for_selector(f'[data-tab-id="{MAIN}"]', state="detached")
