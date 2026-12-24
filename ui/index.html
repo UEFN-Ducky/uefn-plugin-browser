@@ -260,6 +260,11 @@
     font-weight: 500;
   }
   #notice.hidden { display: none; }
+  /* A page of ours (ducky://settings): plain HTML where the native page sits otherwise. */
+  #own-page { position: absolute; inset: 0; overflow: auto; background: var(--bg); }
+  #own-page[hidden] { display: none; }
+  /* Agents never see our own pages: no switch there. */
+  #app.on-own #agents { visibility: hidden; }
   /* Chrome-sized padlock bubble — anchored under the lock, not a full-page modal */
   #site-info {
     display: none;
@@ -370,6 +375,25 @@
   }
   #private-label.small { padding: 1px 6px; font-size: 9px; font-weight: 500; }
   #private-label[hidden] { display: none; }
+  #toolbar #extensions[hidden] { display: none; }
+  #toolbar #menu.is-profile {
+    width: 22px;
+    height: 22px;
+    margin: 0 2px 0 3px;
+    border-radius: 50%;
+    font: 600 11px/1 "Segoe UI", system-ui, sans-serif;
+  }
+  #toolbar #menu.is-profile:hover { filter: brightness(1.15); }
+  /* Something of ours over the page (showOver). Its own style may say otherwise. */
+  :where(.over-page) {
+    position: absolute;
+    top: var(--over-top, 70px);
+    right: 8px;
+    z-index: 250;
+    max-width: calc(100% - 16px);
+    max-height: calc(100% - var(--over-top, 70px) - 8px);
+    overflow: auto;
+  }
   .si-refused { margin: 0; font-size: 11px; line-height: 1.4; color: var(--insecure); }
 </style>
 </head>
@@ -423,15 +447,15 @@
     <button id="home" title="Home" aria-label="Home">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/></svg>
     </button>
-    <button id="settings" title="Browser settings" aria-label="Browser settings">
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>
-      </svg>
+    <button id="extensions" hidden title="Extensions" aria-label="Extensions">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M4 8h4.6a2.5 2.5 0 1 1 4.8 0H18v4.6a2.5 2.5 0 1 1 0 4.8V21H4v-4.1a2.4 2.4 0 1 0 0-4.8z"/></svg>
     </button>
+    <button id="menu" title="Menu" aria-label="Menu"></button>
   </div>
   <div id="progress"></div>
   <div id="content">
     <div id="notice">Connecting to the browser pane…</div>
+    <div id="own-page" hidden></div>
     <img id="snap" alt="" />
   </div>
   <div id="suggest" role="listbox" aria-label="History suggestions"></div>
@@ -475,19 +499,26 @@ function onMessage(ev) {
   }
   const push = d.event;
   if (!push) return;
+  // An extension's window is no tab: ui/extensions.js shows it.
+  if (subOf(push.pane_id) === EXTENSION_PANE && /^browser_pane_(state|close_window)$/.test(push.type)) {
+    if (window.onExtensionWindow) window.onExtensionWindow(push);
+    return;
+  }
   if (push.type === "browser_pane_state") onPaneState(push);
   else if (push.type === "browser_pane_new_window") onNewWindow(push);
   else if (push.type === "browser_pane_close_window") onCloseWindow(push);
   else if (push.type === "browser_pane_download") noteDownload(push);
   else if (push.type === "browser_tab_command") onTabCommand(push);
-  else if (push.type === "browser_pane_snapshot") showSnapshot(push.data || "");
+  else if (push.type === "browser_pane_snapshot") showSnapshot(isOwn(tabById(activeTab)) ? "" : push.data || "");
 }
 
 /* ── Page tabs: each is its own native pane, `<this tab>::<id>` on the host ── */
 
 const TAB_ID = /^[A-Za-z0-9_-]{1,24}$/;
 // { id, url, title, loading, asleep: no native page yet (restored, not shown),
-//   popup: a page's own window (a sign-in), opener: the tab that opened it }
+//   popup: a page's own window (a sign-in), opener: the tab that opened it,
+//   ext: the `ducky-extension:` address an extension's page was opened on }
+// A tab on one of our own pages (ducky://…) never has a native page: it stays asleep.
 const tabs = [];
 let activeTab = "";
 /** This Browser window's own editor tab id (`plugin:browser:browser`, `…~<id>`): what its
@@ -515,6 +546,7 @@ function setMyTab(id) {
   myTab = id;
   isPrivate = PRIVATE_TAB.test(myTab);
   paintPrivate();
+  paintButtons();
 }
 
 /** The label at the start of the toolbar: a private window, or pages private by choice. */
@@ -538,10 +570,162 @@ function tabById(id) {
   return tabs.find((t) => t.id === id) || null;
 }
 
-/** Every page call goes to the tab on screen unless it names another. */
+/** Every page call goes to the tab on screen unless it names another. One of our own pages is
+ *  no page of the app's: the call then names none, as before the first page. */
 function callTab(method, params = {}) {
-  return call(method, Object.assign({ tab: activeTab }, params));
+  return call(method, Object.assign({ tab: isOwn(tabById(activeTab)) ? "" : activeTab }, params));
 }
+
+/* ── Pages without a web page: ducky://settings, and an extension's own pages ── */
+
+const OWN_URL = /^ducky:\/\/([^/?#]*)\/?(.*)$/i;
+const SETTINGS_URL = /^ducky:\/\/settings(\/|$)/i;
+const EXTENSION_URL = /^ducky-extension:/i;
+/** The pane of an extension's window (ui/extensions.js). */
+const EXTENSION_PANE = "xpopup";
+/** Our pages by name: { title, show(root, section), hide() }. ui/settings_page.js adds `settings`. */
+const ownPages = {};
+let ownShown = null; // { tab, url, page }
+
+function isOwn(t) {
+  return !!t && OWN_URL.test(t.url);
+}
+
+function isExtensionTab(t) {
+  return !!t && !!(t.ext || (t.state && t.state.extension));
+}
+
+function ownPageOf(url) {
+  const host = (OWN_URL.exec(url) || [])[1];
+  const name = (host || "").toLowerCase();
+  return Object.prototype.hasOwnProperty.call(ownPages, name) ? ownPages[name] : null;
+}
+
+function showOwn(t) {
+  if (ownShown && ownShown.tab === t.id && ownShown.url === t.url) return;
+  hideOwn();
+  const page = ownPageOf(t.url);
+  if (!page) return; // paintNotice says there is no such page
+  t.title = page.title || "";
+  ownShown = { tab: t.id, url: t.url, page };
+  els.ownPage.hidden = false;
+  els.ownPage.scrollTop = 0;
+  page.show(els.ownPage, OWN_URL.exec(t.url)[2]);
+}
+
+function hideOwn() {
+  if (!ownShown) return;
+  const { page } = ownShown;
+  ownShown = null;
+  if (page.hide) page.hide();
+  els.ownPage.replaceChildren();
+  els.ownPage.hidden = true;
+}
+
+/** The settings, on that section: the tab that shows them already, else a new one. */
+function openSettings(section = "") {
+  hideOver();
+  const url = "ducky://settings" + (section ? "/" + section : "");
+  const t = tabs.find((x) => SETTINGS_URL.test(x.url));
+  if (!t) return addTab(url);
+  hideOwn(); // shown again below, on the section asked for
+  t.url = url;
+  activateTab(t.id);
+  return t.id;
+}
+
+/* ── Who this window belongs to, and what this app can do (ui/boot.js says it) ── */
+
+/** { id, name, color }; id "" is the main profile. */
+let profile = { id: "", name: "", color: "" };
+let profiles = [];
+/** What this app can do: "profiles", "extensions", "private" (windows whose logins it keeps apart). */
+let features = [];
+const DOTS = '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg>';
+
+function takeProfiles(d) {
+  if (Array.isArray(d.features)) features = d.features;
+  if (Array.isArray(d.profiles)) profiles = d.profiles;
+  if (d.profile && typeof d.profile === "object") profile = d.profile;
+  else profile = profiles.find((p) => p.id === profile.id) || profile;
+  paintButtons();
+  window.dispatchEvent(new CustomEvent("ducky-profiles"));
+}
+
+/** Dark letters on a light colour, white ones on a dark one. */
+function inkOn(color) {
+  const hex = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(color || "");
+  if (!hex) return "#fff";
+  const [r, g, b] = hex.slice(1).map((x) => parseInt(x, 16));
+  return r * 0.299 + g * 0.587 + b * 0.114 > 150 ? "#16161a" : "#fff";
+}
+
+/** The puzzle piece and the menu's button at the right end of the toolbar. */
+function paintButtons() {
+  els.extensions.hidden = isPrivate || !features.includes("extensions");
+  const name = String(profile.name || "").trim();
+  const named = !isPrivate && features.includes("profiles") && !!name;
+  els.menu.classList.toggle("is-profile", named);
+  els.menu.style.background = named ? profile.color || "#5b5b66" : "";
+  els.menu.style.color = named ? inkOn(profile.color || "#5b5b66") : "";
+  els.menu.title = named ? "Menu, profile " + name : "Menu";
+  if (named) els.menu.textContent = [...name][0].toUpperCase();
+  else els.menu.innerHTML = DOTS;
+}
+
+/* ── Something of ours over the page: the menu, the extensions' list and windows ── */
+
+let over = null; // { el, closed, opener }
+let overPressed = null; // the toolbar button clicked last
+let overSwallow = null; // its press closed what it had opened: the click must not open it again
+
+/** Put `el` over the page until Escape, a press outside it, another tab or the next showOver.
+ *  `closed` is called once, however it goes. */
+function showOver(el, closed) {
+  hideOver();
+  closeSuggest();
+  closeSiteInfo();
+  over = { el, closed, opener: overPressed };
+  const top = els.toolbar.getBoundingClientRect().bottom - els.app.getBoundingClientRect().top + 4;
+  els.app.style.setProperty("--over-top", top + "px");
+  el.classList.add("over-page");
+  el.hidden = false;
+  els.app.append(el);
+  placeWatch.observe(el);
+  placeAgain();
+}
+
+function hideOver() {
+  if (!over) return;
+  const { el, closed } = over;
+  over = null;
+  placeWatch.unobserve(el);
+  el.remove();
+  placeAgain();
+  if (closed) closed();
+}
+
+document.addEventListener("pointerdown", (e) => {
+  overSwallow = null;
+  if (!over || over.el.contains(e.target)) return;
+  if (over.opener && over.opener.contains(e.target)) overSwallow = over.opener;
+  hideOver();
+}, true);
+document.addEventListener("click", (e) => {
+  const mine = overSwallow && overSwallow.contains(e.target);
+  overSwallow = null;
+  if (mine) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    return;
+  }
+  overPressed = e.target.closest("#menu, #extensions") || (over && over.el.contains(e.target) ? over.opener : null);
+}, true);
+// A press in the native page never reaches this one: it only takes the focus. An extension's
+// window (data-pane) takes it too, and the app says itself when that one closes.
+window.addEventListener("blur", () => {
+  if (over && !over.el.dataset.pane) hideOver();
+});
 
 const strip = document.getElementById("tabs");
 strip.addEventListener("click", (e) => {
@@ -586,10 +770,17 @@ function renderTabs() {
   saveWindow();
 }
 
+/** What of a tab is kept for the next start: its web address or our settings, never an
+ *  extension's page (it may be gone by then). */
+function noteLink(t) {
+  if (isExtensionTab(t)) t.link = "";
+  else if ((/^https?:/i.test(t.url) || SETTINGS_URL.test(t.url)) && t.url.length <= LINK_MAX) t.link = t.url;
+}
+
 /** Tell ui/boot.js what is open here, to save it. No page left: it forgets this window. */
 function saveWindow() {
   if (!myTab || !restored || isPrivate) return;
-  for (const t of tabs) if (/^https?:/i.test(t.url) && t.url.length <= LINK_MAX) t.link = t.url;
+  tabs.forEach(noteLink);
   // A sign-in window closes itself: after a restart it would only ask again.
   const pages = tabs.filter((t) => t.link && !t.popup);
   const shown = tabById(activeTab);
@@ -605,8 +796,21 @@ function saveWindow() {
 
 const STARTING = "Ducky is still starting.";
 
+/** `id` is the message's own number (request): a profile's goes along as `profileId`. Before one is
+ *  removed the app asks the person, and waits for them. */
 function askBoot(type, params = {}) {
-  return request({ channel: BOOT, type, ...params }, 15000, STARTING);
+  const msg = { channel: BOOT, type, tab: myTab, ...params };
+  if (type === "profile") msg.profileId = params.profileId ?? params.id;
+  return request(msg, type === "profile" && params.op === "remove" ? APP_WAIT_MS : 15000, STARTING);
+}
+
+/** The app may ask the person first (adding an extension), or fetch something large. */
+const APP_WAIT_MS = 10 * 60 * 1000;
+
+/** One of the app's methods, through ui/boot.js: its answer. */
+async function askApp(name, args = []) {
+  const d = await request({ channel: BOOT, type: "app", tab: myTab, name, args }, APP_WAIT_MS, "Ducky didn't answer.");
+  return d.result;
 }
 
 function within(ms, work) {
@@ -632,6 +836,10 @@ function onBootMessage(d) {
     loadPrefs();
   } else if (d.type === "account") {
     accountChanged(d.keep === true);
+  } else if (d.type === "profiles") {
+    takeProfiles(d);
+  } else if (d.type === "open-settings") {
+    openSettings(typeof d.section === "string" ? d.section : "");
   }
 }
 
@@ -648,7 +856,9 @@ async function accountChanged(keep) {
   lastSaid = "";
   filler = "";
   note("");
+  hideOver();
   if (!keep) {
+    hideOwn();
     const gone = tabs.splice(0).filter((t) => !t.asleep);
     activeTab = "";
     renderTabs();
@@ -667,8 +877,10 @@ function restoreTabs(saved, panes) {
   const all = new Map();
   for (const s of (saved && saved.tabs) || []) {
     if (!s || !TAB_ID.test(String(s.id))) continue;
+    const url = String(s.url || "");
+    if (EXTENSION_URL.test(url) || (OWN_URL.test(url) && !SETTINGS_URL.test(url))) continue;
     all.set(s.id, open.get(s.id)
-      || { id: s.id, url: String(s.url || ""), title: String(s.title || ""), loading: false, asleep: true });
+      || { id: s.id, url, title: String(s.title || ""), loading: false, asleep: true });
   }
   for (const [id, t] of open) if (!all.has(id)) all.set(id, t);
   tabs.splice(0, tabs.length, ...all.values());
@@ -677,9 +889,11 @@ function restoreTabs(saved, panes) {
 /** This window's saved pages (null: none). The sites the blocker is off for come along and go
  *  to the launcher before a page opens: it forgets them when Ducky closes. */
 async function loadSaved() {
-  // A private window has no saved pages to ask for; the shield list it still needs.
-  const { window: saved, shield } = await askBoot("load", isPrivate ? {} : { tab: myTab });
-  setShield(shield);
+  const answer = await askBoot("load");
+  takeProfiles(answer);
+  // A private window has no saved pages; the shield list it still needs.
+  const saved = isPrivate ? null : answer.window;
+  setShield(answer.shield);
   await sendShield();
   return saved;
 }
@@ -709,15 +923,24 @@ async function restoreLater(start = startNo, wait = 2000) {
 }
 
 function hidePane(id) {
+  if (isOwn(tabById(id))) return;
   call("browser.bounds", { tab: id, x: 0, y: 0, width: 0, height: 0, visible: false }).catch(() => {});
 }
 
 function activateTab(id) {
   const t = tabById(id);
   if (!t) return;
-  if (activeTab && activeTab !== id) hidePane(activeTab);
+  if (activeTab !== id) {
+    hideOver();
+    if (activeTab) hidePane(activeTab);
+  }
   activeTab = id;
-  if (t.asleep) loadTab(t);
+  if (isOwn(t)) {
+    showOwn(t);
+  } else {
+    hideOwn();
+    if (t.asleep) loadTab(t);
+  }
   closeSuggest();
   closeSiteInfo();
   showSnapshot("");
@@ -734,7 +957,17 @@ function openTab(url, id) {
     return tid;
   }
   const target = url ? toNavigable(url) : homepage;
-  tabs.push({ id: tid, url: target, title: "", loading: true, asleep: true });
+  if (SETTINGS_URL.test(target)) return openSettings(OWN_URL.exec(target)[2]);
+  return addTab(target, tid);
+}
+
+/** Where an extension's page is opened, or "": the page itself then names another address. */
+function extensionAddress(url) {
+  return EXTENSION_URL.test(url) ? url : "";
+}
+
+function addTab(target, tid = newTabId()) {
+  tabs.push({ id: tid, url: target, title: "", loading: !OWN_URL.test(target), asleep: true, ext: extensionAddress(target) });
   activateTab(tid);
   placeAgain();
   return tid;
@@ -744,6 +977,8 @@ function openTab(url, id) {
  *  opening its address again would start the sign-in over, without the page that asked. */
 function onNewWindow(ev) {
   const id = subOf(ev.adopted || "");
+  // Our own pages are the person's to open, never a website's.
+  if (OWN_URL.test(String(ev.url || ""))) return;
   if (!ev.adopted) {
     if (ev.url) agentsFollow(subOf(ev.pane_id), openTab(ev.url));
     return;
@@ -764,14 +999,17 @@ function onCloseWindow(ev) {
 
 /** The tab that is asked about once a page is there: the app then makes popups our tabs. */
 function askAdopt() {
+  if (adoptAsked || !activeTab || isOwn(tabById(activeTab))) return;
+  adoptAsked = true;
   callTab("browser.command", { command: "can_adopt" }).catch(() => {});
 }
 
 /** Make a page tab's native page: a new tab, or a restored one the first time it is shown. */
 function loadTab(t) {
+  if (isOwn(t)) return;
   t.asleep = false;
   t.loading = true;
-  call("browser.open", { tab: t.id, url: t.url || homepage })
+  call("browser.open", { tab: t.id, url: t.ext || t.url || homepage })
     .then((state) => {
       if (state && state.ok === false) throw new Error(state.error || "open failed");
       // An app before `browser.tabs` named the tab: the page's pane id does.
@@ -781,19 +1019,42 @@ function loadTab(t) {
         restoreLater();
       }
       if (state) onPaneState(Object.assign({}, state, { pane_id: pid || "::" + t.id }));
+      if (startedOnce) askAdopt(); // the window began on a page of ours
     })
     .catch((err) => {
       if (t.id === activeTab) showProblem(String(err && err.message ? err.message : err));
     });
 }
 
+/** Another kind of page in the same tab (ours, an extension's, the web): the app keeps each in
+ *  a native page of its own, so the old one closes before the new one opens. */
+function replacePage(t, target) {
+  const had = !t.asleep;
+  const turn = {}; // the last address typed wins
+  hideOwn();
+  Object.assign(t, { url: target, title: "", link: "", state: null, loading: true, asleep: false,
+    ext: extensionAddress(target), turn });
+  const closed = had ? call("browser.close", { tab: t.id }).catch(() => {}) : Promise.resolve();
+  closed.then(() => {
+    if (t.turn !== turn || tabById(t.id) !== t) return;
+    t.turn = null;
+    loadTab(t);
+    if (t.id === activeTab) placeAgain();
+  });
+  renderTabs();
+  paintTab(t);
+}
+
 function closeTab(id) {
   const i = tabs.findIndex((t) => t.id === id);
   if (i < 0) return;
   const [gone] = tabs.splice(i, 1);
-  call("browser.close", { tab: id }).then(() => agentsForget(id, !tabs.length), () => {});
+  if (isOwn(gone)) agentsForget(id, !tabs.length);
+  else call("browser.close", { tab: id }).then(() => agentsForget(id, !tabs.length), () => {});
   if (activeTab === id) {
     activeTab = "";
+    hideOver();
+    hideOwn();
     // A popup's page is where the person was before it.
     const next = (gone.popup && tabById(gone.opener)) || tabs[i] || tabs[i - 1];
     if (next) return activateTab(next.id);
@@ -807,7 +1068,10 @@ function closeTab(id) {
 
 function onTabCommand(ev) {
   const id = typeof ev.tab === "string" ? ev.tab : "";
-  if (ev.action === "new") openTab(typeof ev.url === "string" ? ev.url : "", id);
+  const url = typeof ev.url === "string" ? ev.url.trim() : "";
+  // Agents say this too: our own pages and an extension's are the person's to open.
+  if (/^ducky(-extension)?:/i.test(url)) return;
+  if (ev.action === "new") openTab(url, id);
   else if (ev.action === "switch" && id) activateTab(id);
   else if (ev.action === "close" && id) closeTab(id);
 }
@@ -860,7 +1124,10 @@ const els = {
   suggest: document.getElementById("suggest"),
   siteInfo: document.getElementById("site-info"),
   home: document.getElementById("home"),
-  settings: document.getElementById("settings"),
+  extensions: document.getElementById("extensions"),
+  menu: document.getElementById("menu"),
+  toolbar: document.getElementById("toolbar"),
+  ownPage: document.getElementById("own-page"),
   progress: document.getElementById("progress"),
   content: document.getElementById("content"),
   notice: document.getElementById("notice"),
@@ -937,8 +1204,10 @@ function placeSiteInfo() {
 
 function openSiteInfo() {
   closeSuggest();
+  const asked = activeTab;
   callTab("browser.site_security", {})
     .then((res) => {
+      if (asked !== activeTab) return;
       if (!res || res.ok === false) {
         throw new Error((res && res.error) || "site security unavailable");
       }
@@ -999,7 +1268,7 @@ function openSiteInfo() {
       els.siteInfo.querySelector("#si-done").addEventListener("click", closeSiteInfo);
       els.siteInfo.querySelector("#si-settings").addEventListener("click", () => {
         closeSiteInfo();
-        call("browser.open_settings", {}).catch(() => {});
+        openSettings("security");
       });
 
       placeSiteInfo();
@@ -1008,6 +1277,7 @@ function openSiteInfo() {
       setUiCover(true);
     })
     .catch((err) => {
+      if (asked !== activeTab) return;
       els.siteInfo.innerHTML =
         '<div class="si-head"><div><h2>Site information unavailable</h2><p></p></div>' +
         '<button type="button" class="si-close" aria-label="Close">×</button></div>';
@@ -1029,7 +1299,8 @@ function refusedSentence(state) {
 
 function onPaneState(s) {
   const t = tabById(subOf(s.pane_id));
-  if (!t) return;
+  // A page being replaced (turn) says nothing more of this tab.
+  if (!t || t.turn || isOwn(t)) return;
   // A page loading again (a restored tab) keeps its title until it has its own.
   t.title = s.title || (s.url && s.url !== t.url ? "" : t.title || "");
   t.url = s.url || t.url;
@@ -1049,6 +1320,11 @@ function paintTab(t) {
   els.reloadIcon.style.display = loading ? "none" : "";
   els.stopIcon.style.display = loading ? "" : "none";
   els.reload.title = loading ? "Stop" : "Reload";
+  const own = isOwn(t);
+  els.reload.disabled = own;
+  els.sec.disabled = own;
+  els.app.classList.toggle("on-own", own);
+  if (own) lastConnection = "neutral"; // not the page's before it
   paintShield(t.state || {});
   if (s.connection) lastConnection = s.connection;
   if (!urlFocused) {
@@ -1079,7 +1355,7 @@ function searchUrl(query) {
 function toNavigable(input) {
   const t = (input || "").trim();
   if (!t) return "";
-  if (/^(https?:\/\/|about:)/i.test(t)) return t;
+  if (/^(https?:\/\/|about:|ducky:\/\/|ducky-extension:)/i.test(t)) return t;
   if (!/\s/.test(t) && t.includes(".")) return "https://" + t;
   return searchUrl(t);
 }
@@ -1179,9 +1455,12 @@ function navigateTo(url) {
   closeSuggest();
   if (uiCovered) setUiCover(false);
   if (!activeTab) return openTab(target); // still starting: the saved tabs join this one
+  if (OWN_URL.test(target)) return openTab(target);
   els.url.value = target;
   currentUrl = target;
   paintSecurity(target);
+  const t = tabById(activeTab);
+  if (t.turn || isOwn(t) || isExtensionTab(t) || EXTENSION_URL.test(target)) return replacePage(t, target);
   callTab("browser.navigate", { url: target })
     .then((res) => {
       if (res && res.ok === false) showProblem(res.error || "Navigation failed");
@@ -1197,11 +1476,6 @@ els.reload.addEventListener("click", () =>
 );
 document.getElementById("newtab").addEventListener("click", () => openTab(homepage));
 els.home.addEventListener("click", () => navigateTo(homepage));
-els.settings.addEventListener("click", () => {
-  closeSuggest();
-  closeSiteInfo();
-  call("browser.open_settings", {}).catch(() => {});
-});
 els.sec.addEventListener("click", () => {
   if (siteInfoOpen) closeSiteInfo();
   else openSiteInfo();
@@ -1271,6 +1545,11 @@ els.url.addEventListener("keydown", (e) => {
   }
 });
 document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && over) {
+    e.preventDefault();
+    hideOver();
+    return;
+  }
   if (e.key === "Escape" && siteInfoOpen) {
     e.preventDefault();
     closeSiteInfo();
@@ -1319,6 +1598,7 @@ async function loadPrefs() {
 }
 
 let adoptAsked = false;
+let startedOnce = false; // boot() showed this window's first page
 
 async function boot(attempt, since = Date.now(), start = ++startNo) {
   try {
@@ -1331,7 +1611,10 @@ async function boot(attempt, since = Date.now(), start = ++startNo) {
     const open = await call("browser.tabs", {});
     if (open && open.ok === false) throw new Error(open.error || "browser panes unavailable");
     if (open && typeof open.tab === "string" && open.tab) setMyTab(open.tab);
-    const panes = ((open && open.panes) || []).filter((p) => TAB_ID.test(subOf(p.pane_id)));
+    const there = ((open && open.panes) || []).filter((p) => TAB_ID.test(subOf(p.pane_id)));
+    // An extension's window left from before the reload: its frame here is gone.
+    if (there.some((p) => subOf(p.pane_id) === EXTENSION_PANE)) call("browser.close", { tab: EXTENSION_PANE }).catch(() => {});
+    const panes = there.filter((p) => subOf(p.pane_id) !== EXTENSION_PANE);
     panes.sort((a, b) => (subOf(a.pane_id) < subOf(b.pane_id) ? -1 : 1));
     if (!restored) {
       let saved = null;
@@ -1361,10 +1644,8 @@ async function boot(attempt, since = Date.now(), start = ++startNo) {
       }
       if (why && myTab) restoreLater();
     }
-    if (!adoptAsked && activeTab) {
-      adoptAsked = true;
-      askAdopt();
-    }
+    startedOnce = true;
+    askAdopt();
     // Second tick after layout — first rect is often 0×0 and left the pane invisible.
     requestAnimationFrame(() => {
       placeAgain();
@@ -1388,8 +1669,12 @@ async function boot(attempt, since = Date.now(), start = ++startNo) {
 <script src="agents.js"></script>
 <script src="notices.js"></script>
 <script src="sleep.js"></script>
+<script src="menu.js"></script>
+<script src="settings_page.js"></script>
+<script src="extensions.js"></script>
 <script>
 "use strict";
+paintButtons();
 window.addEventListener("message", onMessage);
 boot(0);
 </script>

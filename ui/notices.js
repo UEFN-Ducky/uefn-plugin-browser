@@ -52,6 +52,7 @@ let offerAskedAt = 0;
 function paintNotice(tab) {
   if (!tab || tab.id !== activeTab) return;
   if (downloadBar && downloadBar.tab !== tab.id) closeDownload();
+  if (isOwn(tab)) return ownPageOf(tab.url) ? showNotice("", "") : showNotice("failed", "There is no such page.");
   const s = tab.state || {};
   if (!s.locked) {
     noticeError = "";
@@ -207,7 +208,7 @@ function showOffer() {
   };
   const yes = noticeButton("Turn on", () => {
     close();
-    askBoot("settings", { section: "logins" }).catch((err) => note(err.message));
+    openSettings("logins");
   }, true);
   const no = noticeButton("No thanks", close, false);
   card.append(text, yes, no);

@@ -233,19 +233,22 @@ def test_pages_opened_signed_out_stay_after_signing_in() -> None:
 def test_another_plugins_page_gets_nothing() -> None:
     """The boot script hears every panel: only the Browser's own pages may ask for the saved tabs."""
     mine = {"v": 1, "windows": {MAIN: _window("https://secret.com")}}
-    with ducky(saved={"windows": mine}, tabs=()) as app:
+    with ducky(saved={"windows": mine}, tabs=(), api={"browser_sites_list": {"sites": ["secret.com"]}}) as app:
         app.page.route("**/plugin-ui/evil/**", lambda r: r.fulfill(content_type="text/html", body="""<script>
             window.got = [];
             addEventListener("message", (e) => window.got.push(e.data));
             const say = (m) => parent.postMessage({ channel: "browser-plugin-boot", id: "1", tab: "%s", ...m }, "*");
             setInterval(() => { say({ type: "load" }); say({ type: "history" });
+              say({ type: "app", name: "browser_sites_list", args: [] }); say({ type: "settings" });
+              say({ type: "clear-history" }); say({ type: "profile", op: "add" });
               say({ type: "window-state", value: null }); }, 50);
         </script>""" % MAIN))
         app.page.evaluate("""() => { const f = document.createElement("iframe"); f.id = "evil";
             f.src = "/plugin-ui/evil/browser/ui/index.html"; document.body.append(f); }""")
         app.page.wait_for_timeout(1500)
         assert app.page.query_selector("#evil").content_frame().evaluate("window.got") == []
-        assert app.saved("windows") == mine
+        assert app.saved("windows") == mine and app.disk.saves == []
+        assert app.asked("browser_sites_list") == [] and app.page.evaluate("window.__opened") == []
 
 
 def test_a_new_browser_starts_on_the_homepage() -> None:

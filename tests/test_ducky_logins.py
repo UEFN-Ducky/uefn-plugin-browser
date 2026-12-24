@@ -8,36 +8,36 @@ import types
 import pytest
 from fake_app import MAIN, ducky
 from test_agents_off import plugin
-from test_login_settings import SIGNED_IN, _answer, _mount, _parts, _text, _wait_text
+from test_login_settings import SIGNED_IN, _answer, _mount, _parts, _text, _wait_said, _wait_text
 
 X = {"id": "a1", "site": "x.com", "user": "pond_ducky"}
 MAIL = {"id": "a2", "site": "linkedin.com", "user": "duck@pond.example"}
 
 
 def test_the_person_adds_and_removes_a_login_without_typing_it_here() -> None:
-    with ducky(tabs=(), api={"browser_pane_logins": SIGNED_IN, "ducky_logins": {"ok": True, "accounts": []}}) as app:
-        _mount(app)
-        assert "None yet." in _text(app, "ducky-logins")
-        assert app.page.locator('#mnt [data-part="ducky-logins"] input[type=password]').count() == 0
-        box = '#mnt [data-part="ducky-logins"] input'
-        app.page.fill(box, "somewhere.example")
-        app.page.press(box, "Enter")
-        assert "address of that site's login page" in app.page.evaluate("window.__said.at(-1)")
+    with ducky(api={"browser_pane_logins": SIGNED_IN, "ducky_logins": {"ok": True, "accounts": []}}) as app:
+        tab = _mount(app, "agents")
+        assert "None yet." in _text(tab, "ducky-logins")
+        assert tab.locator('[data-part="ducky-logins"] input[type=password]').count() == 0
+        box = '[data-part="ducky-logins"] input'
+        tab.fill(box, "somewhere.example")
+        tab.press(box, "Enter")
+        _wait_said(tab, "address of that site's login page")
         _answer(app, "ducky_logins", {"ok": True, "accounts": [X]})
-        app.page.fill(box, "www.X.com")
-        app.page.click("text=Add a login")
-        _wait_text(app, "ducky-logins", "x.com, pond_ducky")
+        tab.fill(box, "www.X.com")
+        tab.click('button:has-text("Add a login")')
+        _wait_text(tab, "ducky-logins", "x.com, pond_ducky")
         _answer(app, "ducky_logins", {"ok": True, "accounts": []})
-        app.page.click('#mnt [data-part="ducky-logins"] .browser-settings-site button')
-        _wait_text(app, "ducky-logins", "None yet.")
+        tab.click('[data-part="ducky-logins"] .sp-row button')
+        _wait_text(tab, "ducky-logins", "None yet.")
         assert app.asked("ducky_logins") == [
             ["accounts"], ["account_add", "https://x.com/i/flow/login"], ["accounts"], ["account_remove", "a1"], ["accounts"]]
 
 
 def test_an_app_without_ducky_logins_shows_no_section() -> None:
-    with ducky(tabs=(), api={"browser_pane_logins": SIGNED_IN}) as app:
-        _mount(app)
-        assert "ducky-logins" not in _parts(app) and "logins" in _parts(app)
+    with ducky(api={"browser_pane_logins": SIGNED_IN, "browser_sites_list": {"ok": True, "sites": []}}) as app:
+        assert _parts(_mount(app, "agents")) == ["sites"]
+        assert _parts(_mount(app, "logins")) == ["logins"]
 
 
 @pytest.fixture

@@ -198,7 +198,6 @@ def _offer(app):
 
 def test_the_lock_offer_comes_once_and_never_again() -> None:
     with ducky(answers={"browser.logins": KEPT}) as app:
-        app.page.evaluate(BOOT_SEEN)
         tab = _started(app)
         card = _offer(app)
         card.wait_for()
@@ -208,8 +207,8 @@ def test_the_lock_offer_comes_once_and_never_again() -> None:
 
         card.locator("button:text-is('Turn on')").click()
         assert card.count() == 0
-        app.wait_saved(lambda: any(m["type"] == "settings" and m.get("section") == "logins"
-                                   for m in app.page.evaluate("window.__boot")), "the settings")
+        app.tab().wait_for_function("tabById(activeTab).url === 'ducky://settings/logins'")
+        app.tab().click(f'.ptab[data-tab="{tab}"]')
         assert app.tab().evaluate("() => document.getElementById('content').getBoundingClientRect().height") > top_h
 
         asked = len(app.calls("browser.logins"))

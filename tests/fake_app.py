@@ -235,9 +235,9 @@ class App:
         self.page.reload()
 
     def wait_scripts(self) -> None:
-        """Until every start script of the plugin is in: they load side by side, in any order."""
+        """Until the plugin's start script (ui/boot.js) is in."""
         self.page.wait_for_function("() => { const s = window.__duckyBrowserPlugin;"
-                                    " return !!(s && s.history && s.openSettings && s.loginSections); }")
+                                    " return !!(s && s.history && s.openSettings); }")
 
     def another(self, *tabs: str) -> App:
         self.disk.tabs["second"] = list(tabs)

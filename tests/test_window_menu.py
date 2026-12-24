@@ -119,31 +119,112 @@ def test_a_private_window_opens_beside_the_others_and_leaves_nothing_behind() ->
         assert private not in app.saved("windows").get("windows", {})
 
 
+# Keeps the sections a page is told to show; in place before the page's own scripts run.
+HEAR = """window.sections = []; window.addEventListener("message", (e) => {
+    if (e.data && e.data.type === "open-settings") window.sections.push(e.data.section); });"""
+
+
+def _told(app, tab: str, want: list[str]) -> None:
+    app.tab(tab).wait_for_function("want => JSON.stringify(window.sections) === JSON.stringify(want)", arg=want)
+
+
+def test_settings_come_up_in_the_window_that_asks_or_the_newest_never_a_private_one() -> None:
+    private = f"{MAIN}~private1"
+    with ducky(saved=SAVED, tabs=(private, OPEN)) as app:
+        app.context.add_init_script(HEAR)
+        app.restart()
+        app.wait_strip(["*UEFNDUCKY"], private)
+        app.wait_strip(["*A", "B"], OPEN)
+        app.wait_scripts()
+        page = app.page
+        page.evaluate("() => { window.__duckyBrowserPlugin.openSettings('logins'); }")
+        _told(app, OPEN, ["logins"])
+        page.evaluate("window.dispatchEvent(new CustomEvent('ducky:browser-settings', { detail: { section: 'history' } }))")
+        _told(app, OPEN, ["logins", "history"])
+        app.tab(private).evaluate(ASK, {"type": "settings", "tab": private})
+        _told(app, OPEN, ["logins", "history", ""])
+        assert page.evaluate("window.__activated") == [OPEN] * 3
+        assert app.tab(private).evaluate("window.sections") == []
+
+
+def test_settings_with_no_window_open_open_one_first() -> None:
+    with ducky(tabs=()) as app:
+        app.context.add_init_script(HEAR)
+        app.restart()
+        app.wait_scripts()
+        app.page.evaluate("() => { window.__duckyBrowserPlugin.openSettings('privacy'); }")
+        _told(app, MAIN, ["privacy"])
+        assert app.page.evaluate("window.__opened") == [MAIN]
+    with ducky(saved=SAVED, tabs=()) as app:  # the newest saved window comes back for it
+        app.context.add_init_script(HEAR)
+        app.restart()
+        app.wait_scripts()
+        app.page.evaluate("() => { window.__duckyBrowserPlugin.openSettings('privacy'); }")
+        _told(app, OPEN, ["privacy"])
+        assert app.page.evaluate("window.__opened") == [OPEN]
+
+
+APP_ASK = """([tab, name, args]) => askBoot("app", { tab, name, args })
+    .then((d) => d.result, (err) => err.message)"""
+REFUSED = "The Browser's pages may not ask for that."
+
+
+def test_a_page_reaches_only_the_app_methods_on_the_list() -> None:
+    api = {"browser_pane_logins": {"ok": True, "mode": "keep"}, "browser_sites_list": {"sites": ["a.com"]}, "delete_all": {"ok": True}}
+    with ducky(api=api) as app:
+        app.wait_strip(["*UEFNDUCKY"])
+        started = len(app.asked("browser_pane_logins"))
+
+        def ask(name, *args):
+            return app.tab().evaluate(APP_ASK, [MAIN, name, list(args)])
+
+        assert ask("browser_pane_logins", "state") == {"ok": True, "mode": "keep"}
+        assert ask("browser_sites_list") == {"sites": ["a.com"]}
+        assert ask("delete_all") == REFUSED and app.asked("delete_all") == []
+        # A profile is removed by its own message, which tidies up here too.
+        assert ask("browser_pane_logins", "profile_remove", '{"profile": "work01"}') == REFUSED
+        assert ask("browser_pane_logins") == REFUSED
+        assert app.asked("browser_pane_logins")[started:] == [["state"]]
+        assert ask("browser_site_remove", "a.com") == "method not allowed"  # what the app itself refuses
+
+
+def test_extensions_and_clearing_mean_the_profile_of_the_window_that_asks() -> None:
+    work = f"{MAIN}~uwork01abcde"
+    people = {"profiles": {"v": 1, "added": [{"id": "work01", "name": "Work", "color": "#5b9dff"}]}}
+    answers = {"browser_pane_logins": {"ok": True}, "browser_clear_browsing_data": {"ok": True}}
+    new = answers | {"browser_runtime_info": {"features": ["profiles", "extensions"]}}
+    with ducky(api=new, saved=people, tabs=(MAIN, work)) as app:
+        app.wait_strip(["*UEFNDUCKY"], work)
+        app.wait_strip(["*UEFNDUCKY"])
+        for tab in (work, MAIN):
+            app.tab(tab).evaluate(APP_ASK, [tab, "browser_pane_logins", ["extension_set", '{"profile":"other1","id":"x","on":true}']])
+            app.tab(tab).evaluate(APP_ASK, [tab, "browser_clear_browsing_data", ["cache", "other1"]])
+        assert [c for c in app.asked("browser_pane_logins") if c[0] == "extension_set"] == [
+            ["extension_set", '{"profile":"work01","id":"x","on":true}'], ["extension_set", '{"profile":"","id":"x","on":true}']]
+        assert app.asked("browser_clear_browsing_data") == [["cache", "work01"], ["cache", ""]]
+    with ducky(api=answers) as app:  # today's app takes the kind alone
+        app.wait_strip(["*UEFNDUCKY"])
+        app.tab().evaluate(APP_ASK, [MAIN, "browser_clear_browsing_data", ["cache", ""]])
+        assert app.asked("browser_clear_browsing_data") == [["cache"]]
+
+
 def test_a_page_can_ask_for_a_private_window_and_for_the_settings() -> None:
-    with ducky() as app:
+    said = "(type) => askBoot(type).then(() => 'done', (err) => err.message)"
+    with ducky(api={"browser_pane_logins": {"ok": True}}) as app:
         app.wait_strip(["*UEFNDUCKY"])
         app.wait_scripts()
         page = app.page
-        # Without the settings script nothing happens, and nothing breaks.
-        page.evaluate("delete window.__duckyBrowserPlugin.openSettings")
-        app.tab().evaluate(ASK, {"type": "settings", "section": "logins"})
-        # In braces: Playwright calls a function that an expression gives back.
-        page.evaluate("() => { window.__settings = [];"
-                      " window.__duckyBrowserPlugin.openSettings = (s) => window.__settings.push(s); }")
-        app.tab().evaluate(ASK, {"type": "settings", "section": "logins"})
-        page.wait_for_function("window.__settings && window.__settings.length === 1")
-        assert page.evaluate("window.__settings") == ["logins"]
-
         app.tab().evaluate(ASK, {"type": "private-window"})
         page.wait_for_function("window.__opened.length === 1")
         assert PRIVATE.match(page.evaluate("window.__opened")[0])
 
         # Each is answered: a page that waits for it shows an error after a while.
-        said = "(type) => askBoot(type).then(() => 'done', (err) => err.message)"
         assert app.tab().evaluate(said, "private-window") == "done"
         assert app.tab().evaluate(said, "settings") == "done"
-        page.evaluate("delete window.__duckyBrowserPlugin.openSettings")
-        assert app.tab().evaluate(said, "settings") == "Settings aren't ready yet."
+    with ducky() as app:  # an app whose "private" window would show the person's logins
+        app.wait_strip(["*UEFNDUCKY"])
+        assert app.tab().evaluate(said, "private-window") == "This version of Ducky has no private windows."
+        assert app.page.evaluate("window.__opened") == []
 
 
 def test_a_page_from_the_history_opens_in_a_window_that_is_open_never_a_private_one() -> None:
@@ -184,7 +265,7 @@ def test_an_app_that_does_not_know_warm_is_not_asked_again() -> None:
         app.wait_strip(["*UEFNDUCKY"])
         page = app.page
         _hover_globe(app)
-        page.wait_for_function("window.__api.length === 1")
+        page.wait_for_function("window.__api.some(c => c[0] === 'browser_pane_command')")
         page.evaluate(LATER)
         _hover_globe(app)
         page.click(".plugin-header-btn")

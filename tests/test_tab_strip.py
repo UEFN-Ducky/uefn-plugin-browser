@@ -72,6 +72,49 @@ def test_the_shield_shows_blocked_count_and_turns_blocking_off_per_site() -> Non
         app.page.wait_for_function("window.__calls.some(c => c.params.command === 'shield' && c.params.off.length === 2)")
 
 
+BUTTONS = """() => { const m = document.getElementById('menu');
+    return { gear: !!document.getElementById('settings'), dots: !!m.querySelector('svg'), text: m.textContent,
+             color: m.style.background, size: m.offsetWidth,
+             puzzle: getComputedStyle(document.getElementById('extensions')).display !== 'none',
+             last: m.parentElement.lastElementChild === m }; }"""
+WORK = {"id": "abcdef", "name": "work", "color": "rgb(40, 80, 160)"}
+NEW_APP = {"profile": WORK, "profiles": [WORK], "features": ["profiles", "extensions"]}
+
+
+def test_the_menu_button_shows_dots_on_todays_app_and_the_profile_on_a_new_one() -> None:
+    with ducky() as app:
+        app.wait_strip(["*UEFNDUCKY"])
+        tab = app.tab()
+        now = tab.evaluate(BUTTONS)
+        assert now["dots"] and not now["puzzle"] and not now["gear"] and now["last"] and now["color"] == ""
+
+        tab.evaluate("d => takeProfiles(d)", NEW_APP)
+        now = tab.evaluate(BUTTONS)
+        assert now["text"] == "W" and not now["dots"] and now["puzzle"]
+        assert now["color"] == WORK["color"] and now["size"] == 22
+
+
+def test_a_private_window_shows_neither_profile_nor_extensions() -> None:
+    private = f"{MAIN}~private1"
+    with ducky(tabs=(private,)) as app:
+        app.wait_strip(["*UEFNDUCKY"], private)
+        app.tab(private).evaluate("d => takeProfiles(d)", NEW_APP)
+        now = app.tab(private).evaluate(BUTTONS)
+        assert now["dots"] and not now["puzzle"]
+
+
+def test_an_extensions_window_never_becomes_a_tab() -> None:
+    with ducky() as app:
+        app.wait_strip(["*UEFNDUCKY"])
+        tab = app.tab()
+        tab.evaluate("() => { window.__ext = []; window.onExtensionWindow = (ev) => window.__ext.push(ev.type); }")
+        for kind in ("browser_pane_state", "browser_pane_close_window"):
+            app.push({"type": kind, "pane_id": f"{MAIN}::xpopup", "url": "https://x.com", "title": "X"})
+        tab.wait_for_function("window.__ext.length === 2")
+        assert tab.evaluate("window.__ext") == ["browser_pane_state", "browser_pane_close_window"]
+        assert app.strip() == ["*UEFNDUCKY"]
+
+
 def _two_tabs(app) -> tuple:
     """The homepage and a second page tab, both loaded; the page, and the first one's native page."""
     tab = app.tab()

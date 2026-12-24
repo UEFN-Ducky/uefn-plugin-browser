@@ -150,20 +150,21 @@ def test_changed_settings_reach_the_page_that_is_open() -> None:
         app.wait_strip(["*START"])
 
 
-SETTINGS = {"logins", "keepSession", "sleepAfter", "lockOffered", "homepage", "searchEngine", "searchCustom"}
-
-
 def test_the_prefs_hold_plain_settings_only() -> None:
     """A list or an object there is refused or lost: it goes in a document (ui/boot.js)."""
     page = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
     assert set(re.findall(r'"prefs\.set", \{ id(?:: "(\w+)")?', page)) == {"homepage", ""}
     assert re.findall(r'"prefs\.set", \{ id,(.*?)\}', page) == [" value: null "]
-    for name in ("boot.js", "settings.js"):
-        script = ROOT / "ui" / name
-        if not script.exists():
-            continue
-        text = script.read_text(encoding="utf-8")
-        kept = set(re.findall(r"(\w+): ", " ".join(re.findall(r"setPrefs\(\{(.*?)\}\)", text, re.S))))
-        assert kept <= SETTINGS, f"{name} sets {sorted(kept - SETTINGS)}"
-    # The windows' script keeps no settings of its own: they are the settings window's.
-    assert "setPrefs" not in (ROOT / "ui" / "boot.js").read_text(encoding="utf-8")
+    # The windows' script keeps no settings of its own: it only drops the ones no longer used.
+    boot = (ROOT / "ui" / "boot.js").read_text(encoding="utf-8")
+    assert re.findall(r"prefs\.set\((.*?)\)", boot) == ["patch"]
+
+
+def test_the_old_login_and_debugging_settings_go_once_the_app_no_longer_reads_them() -> None:
+    old = {"keepLogins": True, "enableCdp": False, "homepage": "https://h.com"}
+    with ducky(prefs=old, api={"browser_pane_logins": {"ok": True}}) as app:
+        app.wait_saved(lambda: app.saved("prefs") == {"homepage": "https://h.com"})
+    with ducky(prefs=old) as app:  # an app without browser_pane_logins still keeps logins by them
+        app.page.wait_for_function("window.__api.some(c => c[0] === 'browser_pane_logins')")
+        app.page.wait_for_timeout(200)
+        assert app.saved("prefs") == old

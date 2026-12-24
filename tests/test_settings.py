@@ -1,125 +1,368 @@
-"""The Browser's settings window (ui/settings.js): Save writes only what changed, clearing waits for
-the person's yes, and what it says about the engine comes from the app. Run on tests/fake_app.py."""
+"""ducky://settings (ui/settings_page.js): every change counts at once, clearing waits for the person's
+yes, and what it says about the engine comes from the app. Run on tests/fake_app.py."""
 
 from __future__ import annotations
 
 import re
+
+import pytest
 
 from fake_app import MAIN, ROOT, ducky
 
 RUNTIME = {"ok": True, "engine": "WebView2", "browser_version": "131.0.1", "chrome_major": 131,
            "protections": ["Pages can't reach Ducky", "Bad certificates are refused"],
            "user_data_dir": r"D:\Ducky\pages", "disk_mb": 42, "newer_engine": False}
+NEW_APP = RUNTIME | {"features": ["profiles", "extensions"]}
 NEWER = "A newer browser engine is ready. Close the Browser's pages to use it."
+OLD_APP_SECTIONS = ["logins", "agents", "privacy", "search", "history", "about"]
+VISITS = {"history": {"v": 1, "rows": [{"url": "https://old.com/", "title": "Old", "at": 1}]}}
 
 
-def _ready(app) -> None:
-    """Ducky's window is up with every script in it, and a record of the Browser's pages being covered."""
-    app.wait_scripts()
-    app.page.evaluate("""() => {
-      window.__cover = [];
-      window.__duckySetBrowserUiCover = (on) => window.__cover.push(on);
-    }""")
+def settings(app, section: str = ""):
+    """The Browser's page with its settings open on that section, once its pages are there."""
+    tab = app.tab()
+    tab.wait_for_function("() => restored && !!activeTab && tabs.some((t) => t.state && t.state.ready)")
+    tab.evaluate("(section) => openSettings(section)", section)
+    tab.wait_for_selector("#settings-page")
+    return tab
 
 
-def _open(app, section: str = "") -> None:
-    _ready(app)
-    app.page.evaluate("s => window.__duckyBrowserPlugin.openSettings(s)", section)
-    app.page.wait_for_selector(".browser-settings-overlay")
+def _shown(tab) -> str:
+    return tab.get_attribute("#settings-page nav [aria-current]", "data-section")
 
 
-def _prefs_saves(app) -> int:
-    return app.disk.saves.count("prefs")
+def _sections(tab) -> list[str]:
+    return tab.eval_on_selector_all("#settings-page nav button", "els => els.filter(e => !e.hidden).map(e => e.dataset.section)")
 
 
-def test_save_without_a_change_writes_nothing() -> None:
+def _wait_said(tab, words: str) -> None:
+    tab.wait_for_function("(words) => document.querySelector('.sp-say').textContent === words", arg=words)
+
+
+def _wait_value(tab, selector: str, value: str) -> None:
+    tab.wait_for_function("([s, v]) => (document.querySelector(s) || {}).value === v", arg=[selector, value])
+
+
+def _cleared(app) -> list[str]:
+    return [args[0] for args in app.asked("browser_clear_browsing_data")]
+
+
+# ── The page ──
+
+
+def test_each_section_opens_and_becomes_the_tabs_address() -> None:
+    with ducky(api={"browser_runtime_info": NEW_APP}) as app:
+        tab = settings(app)
+        assert _sections(tab) == ["profiles", "extensions", *OLD_APP_SECTIONS]
+        for section in _sections(tab):
+            tab.click(f'#settings-page nav [data-section="{section}"]')
+            assert _shown(tab) == section
+            assert tab.query_selector(f"#sp-{section}")
+            assert tab.evaluate("tabById(activeTab).url") == f"ducky://settings/{section}"
+            assert tab.input_value("#url") == f"ducky://settings/{section}"
+
+
+def test_todays_app_has_no_profiles_and_no_extensions() -> None:
+    with ducky(api={"browser_runtime_info": RUNTIME}) as app:
+        tab = settings(app, "profiles")
+        assert _sections(tab) == OLD_APP_SECTIONS
+        assert _shown(tab) == "logins"
+
+
+@pytest.mark.parametrize("name, section", [
+    ("general", "search"), ("site", "about"), ("security", "about"), ("privacy", "privacy"), ("nothing", "logins")])
+def test_the_old_names_still_lead_somewhere(name, section) -> None:
+    with ducky(api={"browser_runtime_info": RUNTIME}) as app:
+        assert _shown(settings(app, name)) == section
+
+
+def test_in_a_narrow_panel_the_list_is_a_row_on_top() -> None:
+    with ducky(api={"browser_runtime_info": NEW_APP}) as app:
+        tab = settings(app, "search")
+        where = """() => { const box = (s) => document.querySelector(s).getBoundingClientRect();
+          const nav = box('#settings-page nav'), main = box('.sp-main');
+          return { beside: nav.right <= main.left, above: nav.bottom <= main.top, fits: main.right <= innerWidth }; }"""
+        assert tab.evaluate(where) == {"beside": True, "above": False, "fits": True}
+        app.page.evaluate("document.querySelector('iframe').style.width = '420px'")
+        tab.wait_for_function("innerWidth === 420")
+        assert tab.evaluate(where) == {"beside": False, "above": True, "fits": True}
+
+
+def test_the_page_opens_no_window_and_closes_none() -> None:
+    with ducky() as app:
+        tab = settings(app)
+        tab.evaluate("closeTab(activeTab)")
+        tab.wait_for_selector("#settings-page", state="detached")
+        assert app.disk.tabs["main"] == [MAIN]
+
+
+# ── Home and search ──
+
+
+def test_looking_writes_nothing() -> None:
     with ducky(prefs={"searchEngine": "bing"}, api={"browser_runtime_info": RUNTIME}) as app:
-        app.wait_strip(["*UEFNDUCKY"])
-        _open(app)
-        app.disk.saves.clear()
-        app.page.click("#bs-save")
-        app.page.wait_for_selector(".browser-settings-overlay", state="detached")
+        tab = settings(app, "search")
+        assert tab.input_value("#sp-engine") == "bing"
+        tab.focus("#sp-home")
+        tab.press("#sp-home", "Enter")
+        for section in _sections(tab):
+            tab.click(f'#settings-page nav [data-section="{section}"]')
         app.page.wait_for_timeout(200)
-        assert _prefs_saves(app) == 0
+        assert app.calls("prefs.set") == []
         assert app.saved("prefs") == {"searchEngine": "bing"}
 
 
-def test_one_change_writes_that_one_setting() -> None:
-    with ducky() as app:
-        app.wait_strip(["*UEFNDUCKY"])
-        _open(app)
-        app.page.select_option("#bs-sleep", "4")
-        app.page.click("#bs-save")
-        app.wait_saved(lambda: app.saved("prefs") == {"sleepAfter": 4}, "the sleep setting")
-        assert _prefs_saves(app) == 1
-
-
-def test_never_unloading_is_kept_as_zero_hours() -> None:
+def test_one_change_writes_that_one_setting_at_once() -> None:
     with ducky(prefs={"sleepAfter": 4}) as app:
-        app.wait_strip(["*UEFNDUCKY"])
-        _open(app)
-        assert app.page.input_value("#bs-sleep") == "4"
-        app.page.select_option("#bs-sleep", "0")
-        app.page.click("#bs-save")
+        tab = settings(app, "search")
+        assert tab.input_value("#sp-sleep") == "4"
+        tab.select_option("#sp-sleep", "0")
         app.wait_saved(lambda: app.saved("prefs") == {"sleepAfter": 0}, "never unload")
+        assert app.calls("prefs.set") == [{"id": "sleepAfter", "value": 0}]
 
 
-def test_the_login_sections_changes_are_saved_with_the_rest() -> None:
+def test_a_text_counts_on_enter_and_when_its_field_is_left() -> None:
     with ducky() as app:
-        app.wait_strip(["*UEFNDUCKY"])
-        _ready(app)
-        app.page.evaluate("""() => {
+        tab = settings(app, "search")
+        assert tab.input_value("#sp-home") == "https://uefnducky.org"
+        tab.fill("#sp-home", "https://start.com")
+        app.page.wait_for_timeout(100)
+        assert app.calls("prefs.set") == []
+        tab.press("#sp-home", "Enter")
+        app.wait_saved(lambda: app.saved("prefs") == {"homepage": "https://start.com"}, "the homepage")
+        tab.fill("#sp-home", "")
+        tab.focus("#sp-sleep")
+        app.wait_saved(lambda: app.saved("prefs") == {"homepage": "https://uefnducky.org"}, "the usual homepage")
+        assert tab.input_value("#sp-home") == "https://uefnducky.org"
+        assert len(app.calls("prefs.set")) == 2
+
+
+def test_a_text_is_kept_when_the_page_goes_away_under_it() -> None:
+    with ducky() as app:
+        tab = settings(app, "search")
+        tab.fill("#sp-home", "https://start.com")
+        tab.evaluate("activateTab(tabs[0].id)")
+        app.wait_saved(lambda: app.saved("prefs") == {"homepage": "https://start.com"}, "the homepage")
+
+
+def test_an_own_search_address_shows_with_its_choice_only() -> None:
+    with ducky() as app:
+        tab = settings(app, "search")
+        assert not tab.is_visible("#sp-custom")
+        tab.select_option("#sp-engine", "custom")
+        tab.wait_for_selector("#sp-custom", state="visible")
+        tab.fill("#sp-custom", "https://find.com/")
+        tab.press("#sp-custom", "Enter")
+        _wait_said(tab, "Put %s where your words go. Until then DuckDuckGo searches.")
+        tab.fill("#sp-custom", "https://find.com/?q=%s")
+        tab.press("#sp-custom", "Enter")
+        app.wait_saved(lambda: app.saved("prefs") == {"searchEngine": "custom", "searchCustom": "https://find.com/?q=%s"})
+        tab.wait_for_function("toNavigable('two ducks') === 'https://find.com/?q=two%20ducks'")
+
+
+# ── Profiles and extensions ──
+
+
+def test_profiles_are_added_named_coloured_and_removed() -> None:
+    with ducky(api={"browser_runtime_info": NEW_APP, "browser_pane_logins": {"ok": False, "error": "cancelled"}}) as app:
+        tab = settings(app, "profiles")
+        assert tab.locator(".sp-profile").count() == 1
+        assert not tab.is_visible('.sp-profile button:has-text("Remove")')  # the main one stays
+        tab.click('button:has-text("Add a profile")')
+        name = ".sp-profile:nth-child(2) .sp-input"
+        _wait_value(tab, name, "Profile 2")
+        tab.fill(name, "Work")
+        tab.press(name, "Enter")
+        app.wait_saved(lambda: [p["name"] for p in app.saved("profiles").get("added", [])] == ["Work"], "the name")
+
+        color = tab.locator('.sp-profile:nth-child(2) .sp-color[aria-pressed="false"]').last
+        want = color.get_attribute("data-color")
+        color.click()
+        app.wait_saved(lambda: app.saved("profiles")["added"][0]["color"] == want, "the colour")
+
+        tab.click('.sp-profile:nth-child(2) button:has-text("Remove")')
+        _wait_said(tab, "Nothing was removed.")
+        assert tab.locator(".sp-profile").count() == 2
+        app.page.evaluate("window.__apiAnswers.browser_pane_logins = { ok: true }")
+        tab.click('.sp-profile:nth-child(2) button:has-text("Remove")')
+        tab.wait_for_function("document.querySelectorAll('.sp-profile').length === 1")
+        assert app.saved("profiles")["added"] == []
+
+
+def test_a_name_being_typed_outlives_a_change_elsewhere() -> None:
+    with ducky(api={"browser_runtime_info": NEW_APP}) as app:
+        tab = settings(app, "profiles")
+        tab.fill(".sp-profile .sp-input", "Ho")
+        tab.evaluate("window.dispatchEvent(new Event('ducky-profiles'))")
+        assert tab.input_value(".sp-profile .sp-input") == "Ho"
+        assert tab.evaluate("document.activeElement.className") == "sp-input"
+
+
+def test_the_extensions_come_and_go_with_their_section() -> None:
+    with ducky(api={"browser_runtime_info": NEW_APP}) as app:
+        tab = app.tab()
+        tab.wait_for_function("() => restored && !!activeTab")
+        tab.evaluate("""() => {
           window.__mounts = [];
-          window.__duckyBrowserPlugin.loginSections = (mount, say) => {
-            mount.innerHTML = '<h3 id="fake-logins">Logins</h3>';
-            say("Logins are locked.");
-            window.__mounts.push("on");
-            return { changes: () => ({ logins: "lock" }), unmount: () => window.__mounts.push("off") };
-          };
+          extensionSettings.mount = (root) => { root.textContent = 'mine'; window.__mounts.push('on'); };
+          extensionSettings.unmount = () => window.__mounts.push('off');
         }""")
-        app.page.evaluate("window.__duckyBrowserPlugin.openSettings()")
-        order = app.page.eval_on_selector_all(".browser-settings-body > *", "els => els.map(e => e.dataset.section)")
-        assert order == ["general", "logins", "history", "privacy", "site", "security"]
-        assert app.page.text_content("#bs-say") == "Logins are locked."
-        app.page.fill("#bs-home", "https://start.com")
-        app.page.click("#bs-save")
-        app.wait_saved(lambda: app.saved("prefs") == {"homepage": "https://start.com", "logins": "lock"})
-        assert app.page.evaluate("window.__mounts") == ["on", "off"]
+        settings(app, "extensions")
+        assert tab.text_content("#sp-extensions") == "mine"
+        tab.click('#settings-page nav [data-section="about"]')
+        assert tab.evaluate("window.__mounts") == ["on", "off"]
 
 
-def test_without_login_sections_their_place_is_left_out() -> None:
-    with ducky() as app:
-        app.wait_strip(["*UEFNDUCKY"])
-        _ready(app)
-        app.page.evaluate("() => { const s = window.__duckyBrowserPlugin; delete s.loginSections; s.openSettings(); }")
-        order = app.page.eval_on_selector_all(".browser-settings-body > *", "els => els.map(e => e.dataset.section)")
-        assert order == ["general", "history", "privacy", "site", "security"]
+# ── Privacy ──
 
 
-def test_the_login_choices_stand_below_each_other() -> None:
-    logins = {"ok": True, "account": "me", "others": False, "vault": "none", "why": "", "hello": "", "kept": True}
-    with ducky(api={"browser_pane_logins": logins}) as app:
-        app.wait_strip(["*UEFNDUCKY"])
-        _open(app, "logins")
-        app.page.wait_for_selector("#bs-logins [data-part=logins]")
-        at = app.page.eval_on_selector_all("#bs-logins input[type=radio]", "els => els.map(e => e.getBoundingClientRect().toJSON())")
-        assert len({r["left"] for r in at}) == 1 and len({r["top"] for r in at}) == 3
-        assert not app.page.is_visible("text=Also delete the logins kept so far?")  # for "Private" only
+def test_cancelled_clearing_clears_nothing() -> None:
+    api = {"browser_clear_browsing_data": {"ok": False, "error": "cancelled"}, "browser_runtime_info": RUNTIME}
+    with ducky(saved=VISITS, api=api) as app:
+        tab = settings(app, "privacy")
+        for kind in ("cookies", "all"):
+            tab.evaluate("document.querySelector('.sp-say').textContent = ''")
+            tab.click(f'[data-clear="{kind}"]')
+            _wait_said(tab, "Nothing was cleared.")
+        assert _cleared(app) == ["cookies", "all"]
+        assert app.saved("history")["rows"][0]["url"] == "https://old.com/"
 
 
-def test_an_older_app_shows_no_login_settings() -> None:
-    with ducky() as app:  # it has neither browser_pane_logins nor browser_sites_list
-        app.wait_strip(["*UEFNDUCKY"])
-        _open(app)
-        app.page.wait_for_function("document.querySelectorAll('#bs-logins section[data-ready]').length === 3")
-        assert app.page.inner_text("#bs-logins") == ""
+def test_clearing_says_what_went() -> None:
+    api = {"browser_clear_browsing_data": {"ok": True}, "browser_runtime_info": RUNTIME}
+    with ducky(saved=VISITS, api=api) as app:
+        tab = settings(app, "privacy")
+        tab.click('[data-clear="cache"]')
+        _wait_said(tab, "Cache cleared.")
+        assert app.saved("history")["rows"]
+        tab.click('[data-clear="all"]')
+        _wait_said(tab, "All browsing data cleared.")
+        assert app.saved("history")["rows"] == []
+        assert "xclear" not in [p["tab"] for p in app.calls("browser.open")]  # a page is up already
+
+
+def test_with_no_page_up_an_empty_one_stands_in_for_clearing() -> None:
+    with ducky(api={"browser_clear_browsing_data": {"ok": True}, "browser_runtime_info": RUNTIME}) as app:
+        tab = settings(app, "privacy")
+        tab.evaluate("closeTab(tabs.find((t) => /^https/.test(t.url)).id)")
+        tab.click('[data-clear="cache"]')
+        _wait_said(tab, "Cache cleared.")
+        assert {"tab": "xclear", "url": "about:blank"} in app.calls("browser.open")
+        assert "xclear" in [p["tab"] for p in app.calls("browser.close")]
+        assert _cleared(app) == ["cache"]
+        assert tab.evaluate("tabs.length") == 1  # it never shows among the tabs
+
+
+def test_an_app_that_cannot_clear_says_so() -> None:
+    with ducky(api={"browser_runtime_info": RUNTIME}) as app:
+        tab = settings(app, "privacy")
+        tab.click('[data-clear="all"]')
+        _wait_said(tab, "This version of Ducky can't clear browsing data.")
+
+
+def test_the_size_is_said_once_the_app_has_counted_it() -> None:
+    with ducky(api={"browser_runtime_info": RUNTIME | {"disk_mb": 0}}) as app:  # its first answer
+        tab = settings(app, "privacy")
+        app.page.wait_for_timeout(200)
+        assert tab.text_content("#sp-disk") == ""
+        app.page.evaluate("window.__apiAnswers.browser_runtime_info.disk_mb = 42")
+        tab.wait_for_function("document.querySelector('#sp-disk').textContent.includes('about 42 MB')")
+
+
+def test_a_site_the_blocker_is_off_for_goes_back_on() -> None:
+    with ducky(saved={"shield": {"v": 1, "off": ["news.com", "shop.com"]}}) as app:
+        tab = settings(app, "privacy")
+        part = '[data-part="shield"]'
+        assert "Off on news.com" in tab.inner_text(part) and "Off on shop.com" in tab.inner_text(part)
+        tab.click(f'{part} .sp-row:has-text("news.com") button')
+        app.wait_saved(lambda: app.saved("shield")["off"] == ["shop.com"], "the shorter list")
+        tab.wait_for_function("!document.querySelector('[data-part=shield]').textContent.includes('news.com')")
+        app.page.wait_for_function("window.__calls.some(c => c.params && c.params.command === 'shield'"
+                                   " && c.params.off.join() === 'shop.com')")
+        tab.click(f"{part} .sp-row button")
+        tab.wait_for_function("document.querySelector('[data-part=shield]').textContent.includes('It is on everywhere.')")
+
+
+# ── History ──
+
+
+def test_a_history_row_opens_its_address_in_a_page_tab() -> None:
+    with ducky(saved=VISITS) as app:
+        tab = settings(app, "history")
+        tab.click('.sp-visit:has-text("https://old.com/")')
+        tab.wait_for_function("tabById(activeTab).url === 'https://old.com/'")
+        assert not tab.query_selector("#settings-page")
+        assert "https://old.com/" in app.loaded()
+
+
+def test_history_is_cleared() -> None:
+    with ducky(saved=VISITS) as app:
+        tab = settings(app, "history")
+        tab.wait_for_selector(".sp-visit")
+        tab.click('button:has-text("Clear history")')
+        _wait_said(tab, "History cleared.")
+        assert "No history yet." in tab.inner_text("#sp-history")
+        assert app.saved("history")["rows"] == []
+
+
+# ── About ──
+
+
+def test_the_engine_says_only_what_the_app_says() -> None:
+    with ducky(api={"browser_runtime_info": RUNTIME | {"newer_engine": True}}) as app:
+        tab = settings(app, "about")
+        tab.wait_for_selector('[data-part="engine"]', state="visible")
+        assert tab.eval_on_selector_all('[data-part="engine"] li', "els => els.map(e => e.textContent)") == RUNTIME["protections"]
+        text = tab.inner_text('[data-part="engine"]')
+        assert "WebView2" in text and "Chromium 131 · 131.0.1" in text and r"Profile: D:\Ducky\pages" in text
+        assert tab.text_content("#sp-newer") == NEWER
+
+
+def test_no_newer_engine_no_line() -> None:
+    with ducky(api={"browser_runtime_info": RUNTIME}) as app:
+        tab = settings(app, "about")
+        tab.wait_for_selector('[data-part="engine"]', state="visible")
+        assert not tab.query_selector("#sp-newer")
+
+
+def test_nothing_is_said_about_the_engine_before_it_is_known() -> None:
+    with ducky() as app:  # an app without browser_runtime_info
+        tab = settings(app, "about")
+        app.page.wait_for_timeout(200)
+        assert not tab.is_visible('[data-part="engine"]')
+
+
+def test_this_site_is_the_page_that_was_on_screen_last() -> None:
+    site = {"headline": "Connection is secure", "certificate": "Valid", "host": "uefnducky.org", "cookie_count": 1,
+            "detail": "Your information is private."}
+    with ducky(api={"browser_site_security": {"ok": True, "site": site}}) as app:
+        tab = settings(app, "about")
+        tab.wait_for_selector('[data-fact="status"]')
+        text = tab.inner_text('[data-part="site"]')
+        for words in ("Connection is secure", "Valid", "uefnducky.org", "1 cookie", "Your information is private."):
+            assert words in text
+        web = tab.evaluate("tabs.find((t) => /^https/.test(t.url)).id")
+        assert app.asked("browser_site_security") == [[f"{MAIN}::{web}"]]
+
+
+def test_without_a_page_there_is_no_site() -> None:
+    with ducky(api={"browser_site_security": {"ok": True, "site": {"headline": "wrong"}}}) as app:
+        tab = settings(app)
+        tab.evaluate("closeTab(tabs.find((t) => /^https/.test(t.url)).id)")
+        tab.click('#settings-page nav [data-section="about"]')
+        tab.wait_for_selector('[data-fact="status"]')
+        assert "No page is open." in tab.inner_text('[data-part="site"]')
+        assert app.asked("browser_site_security") == []
+
+
+# ── Settings of the past (ui/boot.js takes them away) ──
 
 
 def test_an_older_app_keeps_the_login_setting_it_still_reads() -> None:
     old = {"keepLogins": True, "enableCdp": False, "homepage": "https://h.com"}
     with ducky(prefs=old) as app:  # an app without browser_pane_logins
         app.wait_strip(["*H"])
-        _ready(app)
+        app.wait_scripts()
         app.page.wait_for_function("window.__api.some(c => c[0] === 'browser_pane_logins')")
         app.page.wait_for_timeout(200)
         assert app.saved("prefs") == old
@@ -129,130 +372,19 @@ def test_the_old_login_and_debugging_settings_are_removed_once() -> None:
     old = {"keepLogins": True, "enableCdp": False, "homepage": "https://h.com"}
     with ducky(prefs=old, api={"browser_pane_logins": {"ok": True}}) as app:
         app.wait_strip(["*H"])
-        _ready(app)
         app.wait_saved(lambda: app.saved("prefs") == {"homepage": "https://h.com"}, "the old settings gone")
         app.disk.saves.clear()
         app.restart()
         app.wait_strip(["*H"])
-        _ready(app)
+        app.wait_scripts()
         app.page.wait_for_timeout(300)
-        assert _prefs_saves(app) == 0
-
-
-def test_cancelled_clearing_clears_nothing() -> None:
-    old = {"history": {"v": 1, "rows": [{"url": "https://old.com/", "title": "Old", "at": 1}]}}
-    api = {"browser_clear_browsing_data": {"ok": False, "error": "cancelled"}, "browser_runtime_info": RUNTIME}
-    with ducky(saved=old, api=api) as app:
-        app.wait_strip(["*UEFNDUCKY"])
-        _open(app, "privacy")
-        for button in ("#bs-clear-cookies", "#bs-clear-all"):
-            app.page.evaluate("document.querySelector('#bs-status').textContent = ''")
-            app.page.click(button)
-            app.page.wait_for_function("document.querySelector('#bs-status').textContent === 'Nothing was cleared.'")
-        assert app.asked("browser_clear_browsing_data") == [["cookies"], ["all"]]
-        assert app.saved("history")["rows"][0]["url"] == "https://old.com/"
-
-
-def test_clearing_says_what_went() -> None:
-    api = {"browser_clear_browsing_data": {"ok": True}, "browser_runtime_info": RUNTIME}
-    with ducky(api=api) as app:
-        app.wait_strip(["*UEFNDUCKY"])
-        _open(app)
-        app.page.click("#bs-clear-cache")
-        app.page.wait_for_function("document.querySelector('#bs-status').textContent === 'Cache cleared.'")
-
-
-def test_the_engine_says_only_what_the_app_says() -> None:
-    with ducky(api={"browser_runtime_info": RUNTIME | {"newer_engine": True}}) as app:
-        app.wait_strip(["*UEFNDUCKY"])
-        _open(app)
-        app.page.wait_for_function("document.querySelector('#bs-prot').children.length === 2")
-        assert app.page.eval_on_selector_all("#bs-prot li", "els => els.map(e => e.textContent)") == RUNTIME["protections"]
-        assert app.page.text_content("#bs-profile") == r"Profile: D:\Ducky\pages"
-        assert app.page.text_content("#bs-newer") == NEWER
-        assert app.page.is_visible("#bs-newer")
-        assert "42 MB" in app.page.text_content("#bs-disk")
-
-
-def test_the_size_is_said_once_the_app_has_counted_it() -> None:
-    with ducky(api={"browser_runtime_info": RUNTIME | {"disk_mb": 0}}) as app:  # its first answer
-        app.wait_strip(["*UEFNDUCKY"])
-        _open(app)
-        app.page.wait_for_function("document.querySelector('#bs-prot').children.length === 2")
-        assert app.page.text_content("#bs-disk") == ""
-        app.page.evaluate("window.__apiAnswers.browser_runtime_info.disk_mb = 42")
-        app.page.wait_for_function("document.querySelector('#bs-disk').textContent.includes('about 42 MB')")
-
-
-def test_no_newer_engine_no_line() -> None:
-    with ducky(api={"browser_runtime_info": RUNTIME}) as app:
-        app.wait_strip(["*UEFNDUCKY"])
-        _open(app)
-        app.page.wait_for_function("document.querySelector('#bs-prot').children.length === 2")
-        assert not app.page.is_visible("#bs-newer")
-
-
-def test_nothing_is_said_about_the_engine_before_it_is_known() -> None:
-    with ducky() as app:  # an app without browser_runtime_info
-        app.wait_strip(["*UEFNDUCKY"])
-        _open(app)
-        app.page.wait_for_timeout(200)
-        assert app.page.text_content("#bs-profile") == ""
-        assert app.page.eval_on_selector_all("#bs-prot li", "els => els.length") == 0
-        assert not app.page.is_visible("#bs-engine-row")
-
-
-def test_the_window_opens_on_a_section() -> None:
-    with ducky() as app:
-        app.wait_strip(["*UEFNDUCKY"])
-        _open(app, "security")
-        assert app.page.eval_on_selector_all(".is-target", "els => els.map(e => e.id)") == ["bs-sec-security"]
-        app.page.keyboard.press("Escape")
-        app.page.wait_for_selector(".browser-settings-overlay", state="detached")
-        app.page.evaluate("window.dispatchEvent(new CustomEvent('ducky:browser-settings', {detail: {section: 'privacy'}}))")
-        app.page.wait_for_selector("#bs-sec-privacy.is-target")
-
-
-def test_the_pages_stay_covered_while_it_is_open() -> None:
-    with ducky() as app:
-        app.wait_strip(["*UEFNDUCKY"])
-        _open(app)
-        assert app.page.evaluate("window.__cover") == [True]
-        app.page.mouse.click(5, 5)  # beside the window
-        app.page.wait_for_selector(".browser-settings-overlay", state="detached")
-        assert app.page.evaluate("window.__cover") == [True, False]
-
-
-def test_a_history_row_opens_its_address() -> None:
-    with ducky() as app:
-        app.wait_strip(["*UEFNDUCKY"])
-        _ready(app)
-        app.page.evaluate("""() => {
-          window.__went = [];
-          const shared = window.__duckyBrowserPlugin;
-          shared.history = { read: async () => [{ url: "https://a.com/", title: "A" }], clear: async () => {} };
-          shared.openAddress = (url) => window.__went.push(url);
-          shared.openSettings("history");
-        }""")
-        app.page.click(".browser-settings-hist-row")
-        assert app.page.evaluate("window.__went") == ["https://a.com/"]
-        assert not app.page.query_selector(".browser-settings-overlay")
+        assert app.disk.saves.count("prefs") == 0
 
 
 def test_no_fixed_folder_or_debugging_switch_anywhere() -> None:
-    code = (ROOT / "ui" / "settings.js").read_text(encoding="utf-8")
+    code = (ROOT / "ui" / "settings_page.js").read_text(encoding="utf-8")
     assert not re.search(r"webview2_browser|LOCALAPPDATA|UEFN-Ducky\\\\", code, re.I)
     assert not re.search(r"CDP|remote debugging|DevTools", code)
     assert "Host objects" not in code and "WebMessage bridge" not in code
     boot = (ROOT / "ui" / "boot.js").read_text(encoding="utf-8")
     assert "webview2_browser" not in boot and "bs-cdp" not in boot
-
-
-def test_main_tab_is_untouched_by_the_window() -> None:
-    """Opening and closing the settings neither opens nor closes a Browser window."""
-    with ducky() as app:
-        app.wait_strip(["*UEFNDUCKY"])
-        _open(app)
-        app.page.click(".browser-settings-close")
-        app.page.wait_for_selector(".browser-settings-overlay", state="detached")
-        assert app.disk.tabs["main"] == [MAIN]

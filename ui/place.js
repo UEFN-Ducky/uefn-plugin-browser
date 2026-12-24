@@ -4,9 +4,10 @@
 
 let lastRectKey = "";
 
-/** The address bar's list and the site-info bubble, where they are open over the page. */
+/** The address bar's list, the site-info bubble and what showOver put there, where they are
+ *  open over the page. */
 function popupHoles() {
-  return [suggestOpen && els.suggest, siteInfoOpen && els.siteInfo]
+  return [suggestOpen && els.suggest, siteInfoOpen && els.siteInfo, over && over.el]
     .filter(Boolean)
     .map((el) => el.getBoundingClientRect())
     .filter((b) => b.width > 0 && b.height > 0)
@@ -15,13 +16,14 @@ function popupHoles() {
 
 function reportBounds() {
   // Off screen the app hides the page itself (panel_hidden): telling it more costs calls for nothing.
-  if (!activeTab || !panelVisible) return;
+  // One of our own pages is no native page: nothing to place.
+  if (!activeTab || !panelVisible || isOwn(tabById(activeTab))) return;
   const r = els.content.getBoundingClientRect();
   // The native page draws over HTML. An app that cuts holes keeps the page up and shows the
-  // address bar's list and the site-info bubble through holes (Dec 11 2026: focusing the
+  // address bar's list, the site-info bubble and our menus through holes (Dec 11 2026: focusing the
   // address bar blanked the whole page). An older app: hide the page while they are open, or
   // it sits on top of the suggestions and steals their clicks.
-  const visible = hostHoles || (!siteInfoOpen && !urlFocused);
+  const visible = hostHoles || (!siteInfoOpen && !urlFocused && !over);
   const holes = hostHoles ? popupHoles() : [];
   const key = activeTab + "," + [r.x, r.y, r.width, r.height, visible ? 1 : 0, ...holes.flatMap((h) => [h.x, h.y, h.width, h.height])]
     .map((n) => Math.round(n * 10)).join(",");
@@ -55,7 +57,8 @@ function placeAgain() {
   reportBounds();
 }
 
-new ResizeObserver(reportBounds).observe(els.content);
+const placeWatch = new ResizeObserver(reportBounds);
+placeWatch.observe(els.content);
 window.addEventListener("resize", reportBounds);
 
 /* ── The app hid the page and nothing puts it back ── */
@@ -77,7 +80,7 @@ function hiddenByMistake(state) {
  * Asking for the tab again (no url: nothing navigates) makes the app pin it now. */
 function healHiddenPage() {
   const tab = activeTab;
-  if (!tab || !panelVisible || siteInfoOpen || urlFocused || document.hidden) return;
+  if (!tab || !panelVisible || siteInfoOpen || urlFocused || over || document.hidden || isOwn(tabById(tab))) return;
   const r = els.content.getBoundingClientRect();
   if (r.width <= 2 || r.height <= 2) return;
   call("browser.state", { tab })

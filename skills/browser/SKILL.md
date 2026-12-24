@@ -22,7 +22,7 @@ You drive the **in-app browser** through the **browser** Store plugin (`browser_
 
 1. Plugin **browser** installed + enabled.
 2. Tools opted in for this chat.
-3. Ducky's window open. `browser_open` / `browser_navigate` open the Browser tab themselves when none is open (they wait up to 20 s for it). Settings (history / cache / homepage) are in the header globe's dropdown.
+3. Ducky's window open. `browser_open` / `browser_navigate` open the Browser tab themselves when none is open (they wait up to 20 s for it). The person's settings, history and extensions are in the menu at the right of the Browser's toolbar (`ducky://settings`, a page of its own: no tool reads or opens it).
 
 ## Navigation (MCP)
 
@@ -101,7 +101,8 @@ They said no → stop, don't ask again. Never type their password or sign in for
   saved → the person adds one in the Browser's settings, **Logins for your duckies**. Never ask for a
   password in the chat, and never write one down.
 - Signed out of the person's account (a login page)? Open it and ask the person to sign in themselves in that tab, then go on. The
-  Browser keeps that login after a restart. One login per site: all normal windows share it.
+  Browser keeps that login after a restart. One login per site and Browser profile: the windows of one profile share it, another profile (Personal, Work, …) has its own.
+- Extensions: only the person adds or removes one, in Ducky's own box. Send them to the Browser's menu, **Extensions**; never ask for a store link to add it yourself.
 - Look which account is on before you post. Never create an account or a password for the person.
 - No ref for it (a drawing, `other_frames`): `browser_capture`, then `browser_click(x=, y=)` in that
   picture's pixels. Shortcuts: `browser_press("Ctrl+Enter")`. A list that scrolls by itself:

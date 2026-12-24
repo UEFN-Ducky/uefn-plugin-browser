@@ -2,8 +2,8 @@
  * Browser plugin shell.boot — the header button drops down the Browser windows. Each window is a
  * Browser editor tab (`plugin:browser:browser`, `…~<id>`) with its page tabs inside (ui/index.html
  * tab strip). This script keeps what is saved: each window's pages, so a closed window or a restart
- * brings them back. A private window (`…~private<letters>`) keeps nothing. Settings live in
- * ui/settings.js, which reaches the history through `shared`.
+ * brings them back. A private window (`…~private<letters>`) keeps nothing. A window of an added
+ * profile (`…~u<its six letters><five more>`) has its own logins and its own history.
  */
 (function () {
   "use strict";
@@ -14,6 +14,7 @@
   var PANEL_ID = "browser";
   var TAB_PREFIX = "plugin:browser:browser";
   var PRIVATE_TAB = /^plugin:browser:browser~private[a-z0-9]{0,5}$/;
+  var PROFILE_TAB = /^plugin:browser:browser~u([a-z0-9]{6})[a-z0-9]{5}$/;
   var HISTORY_MAX = 200;
   /** Closed windows kept in the list; the oldest beyond this are forgotten. */
   var CLOSED_MAX = 20;
@@ -23,6 +24,12 @@
 
   function isPrivateWindow(tab) {
     return PRIVATE_TAB.test(tab);
+  }
+
+  /** The profile a window belongs to: its six letters, "" for the main one. */
+  function profileOf(tab) {
+    var m = PROFILE_TAB.exec(tab);
+    return m ? m[1] : "";
   }
 
   function api() {
@@ -118,7 +125,8 @@
   // prefs can't hold them (the app refuses a list or an object there: until 1.0.53 nothing came
   // back after a restart). Only this script reads or writes them; the pages ask it.
   //   windows {v, windows: {<tab id>: {tabs: [{id, url, title}], active, at}}}
-  //   history {v, rows: [{url, title, at}]}, newest first
+  //   history {v, rows: [{url, title, at}]}, newest first; an added profile's is history-<id>
+  //   profiles {v, main: {name, color}, added: [{id, name, color}]}
   //   shield {v, off: [site]}: where the ad and tracker blocker is off
 
   /** One of the app's cache calls. Rejects when the app refuses it or doesn't answer. */
@@ -259,7 +267,7 @@
   /** A Browser page told what it has open now (null: its last page was closed). A private
    *  window leaves nothing behind. */
   function noteWindow(tab, value) {
-    if (isPrivateWindow(tab)) return;
+    if (isPrivateWindow(tab) || (value && isRemoved(profileOf(tab)))) return;
     var was = (tab in unsaved ? unsaved[tab] : windows[tab]) || null;
     if (shape(was, true) === shape(value, true)) return;
     unsaved[tab] = value && { tabs: value.tabs, active: value.active, at: Date.now() };
@@ -269,9 +277,14 @@
     saveWindowsSoon(Date.now() - (moved[tab] || 0) < 10000 ? 500 : 15000, !value);
   }
 
-  var visits = [];    // not saved yet, oldest first
+  var visits = {};    // history document -> its visits not saved yet, oldest first
   var seen = {};      // pane id -> the visit it is on
-  var cleared = 0;    // goes up when history is cleared: a save that fails after it stays gone
+  var cleared = {};   // document -> goes up when it is cleared: a save that fails after it stays gone
+
+  /** The document with the history of a profile ("" the main one). */
+  function historyKey(profile) {
+    return profile ? "history-" + profile : "history";
+  }
 
   /** History with `now` added. A `late` title belongs to a visit already there. */
   function withVisits(rows, now) {
@@ -288,41 +301,249 @@
 
   var saveHistorySoon = saver(function () {
     var now = visits;
-    var mine = cleared;
-    visits = [];
-    if (!now.length) return Promise.resolve();
-    return changeDoc("history", function (doc) {
-      return { rows: withVisits(doc.rows, now) };
-    }).catch(function (err) {
-      if (mine !== cleared) return;
-      visits = now.concat(visits).slice(-HISTORY_MAX);
-      throw err;
-    });
+    var mine = era;
+    var was = Object.assign({}, cleared);
+    visits = {};
+    return Promise.all(Object.keys(now).map(function (key) {
+      return changeDoc(key, function (doc) {
+        return { rows: withVisits(doc.rows, now[key]) };
+      }).catch(function (err) {
+        if (mine !== era || was[key] !== cleared[key]) return;
+        visits[key] = now[key].concat(visits[key] || []).slice(-HISTORY_MAX);
+        throw err;
+      });
+    }));
   }, function () {});
 
   /** One visit per page: when it finished loading at a new address (a page load sends six
    *  events). Its title may come after that; one that keeps changing it is not followed. */
   function noteVisit(ev) {
     if (ev.loading || ev.private || !/^https?:\/\//i.test(ev.url || "") || ev.url.length > 4000) return;
-    if (isPrivateWindow(String(ev.pane_id).split("::")[0])) return;
+    var tab = String(ev.pane_id).split("::")[0];
+    if (isPrivateWindow(tab) || isRemoved(profileOf(tab))) return;
     if (/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:|\/|$)/i.test(ev.url) || ev.url.indexOf("/plugin-ui/") >= 0) return;
     var was = seen[ev.pane_id] || {};
     var late = was.url === ev.url;
     var title = String(ev.title || "").slice(0, 200);
     if (late && (was.title === title || Date.now() - was.at > 10000)) return;
     seen[ev.pane_id] = { url: ev.url, title: title, at: late ? was.at : Date.now() };
-    visits.push({ url: ev.url, title: title, at: Date.now(), late: late });
+    var key = historyKey(profileOf(tab));
+    (visits[key] = visits[key] || []).push({ url: ev.url, title: title, at: Date.now(), late: late });
     saveHistorySoon(2000);
   }
 
-  function readHistory() {
-    return readDoc("history").then(function (doc) { return withVisits(doc.rows, visits); });
+  /** The history of the profile that window `tab` belongs to; without one the main profile's. */
+  function readHistory(tab) {
+    var key = historyKey(profileOf(tab || ""));
+    return readDoc(key).then(function (doc) { return withVisits(doc.rows, visits[key] || []); });
   }
 
-  function clearHistory() {
-    visits = [];
-    cleared += 1;
-    return changeDoc("history", function () { return { rows: [] }; });
+  function clearHistory(tab) {
+    return clearHistoryOf(profileOf(tab || ""));
+  }
+
+  function clearHistoryOf(profile) {
+    var key = historyKey(profile);
+    delete visits[key];
+    cleared[key] = (cleared[key] || 0) + 1;
+    return changeDoc(key, function () { return { rows: [] }; });
+  }
+
+  /* ── What this app can do ─────────────────────────────────────────────── */
+
+  var features = [];   // "profiles", "extensions"; an app without them doesn't say any
+  var asking = null;
+
+  /** Ask the app once per start what it can do. One that doesn't answer can do nothing new. */
+  function askFeatures() {
+    if (asking) return asking;
+    if (!window.pywebview || !window.pywebview.api) return Promise.reject(new Error("Ducky is still starting"));
+    asking = Promise.race([
+      Promise.resolve().then(function () { return window.pywebview.api.browser_runtime_info(); }),
+      new Promise(function (yes) { setTimeout(yes, 10000); }),
+    ]).then(function (res) {
+      features = res && Array.isArray(res.features) ? res.features : [];
+    }, function () {});
+    return asking;
+  }
+
+  function hasProfiles() {
+    return features.indexOf("profiles") >= 0;
+  }
+
+  /* ── Profiles ─────────────────────────────────────────────────────────── */
+
+  var COLORS = ["#f5c451", "#5b9dff", "#6dcea0", "#b48cff", "#ff7a7a", "#ff9f5a", "#4fd0d8", "#f08cc8"];
+  var NAME_MAX = 40;
+  var people = null;          // the profiles as last read or saved, the main one first
+  var tabOf = new WeakMap();  // a Browser page's window -> its editor tab, as the page said
+  // A pop-out Ducky window runs this script too: it hears here that the profiles changed.
+  var others = window.BroadcastChannel ? new BroadcastChannel("browser-plugin-profiles") : null;
+
+  function cleanName(name) {
+    return typeof name === "string" ? name.trim().slice(0, NAME_MAX) : "";
+  }
+
+  function cleanColor(color) {
+    return /^#[0-9a-f]{6}$/i.test(color) ? color.toLowerCase() : "";
+  }
+
+  /** The document as one list. The main profile is there from the start. */
+  function listOf(doc) {
+    var main = doc.main || {};
+    return [{ id: "", name: main.name || "Personal", color: main.color || COLORS[0] }].concat(doc.added || []);
+  }
+
+  function docOf(list) {
+    return { main: { name: list[0].name, color: list[0].color }, added: list.slice(1) };
+  }
+
+  /** What the pages and the globe's list show: nothing on an app without profiles. */
+  function profileList() {
+    return hasProfiles() && people ? people : [];
+  }
+
+  function profileById(id) {
+    return profileList().filter(function (p) { return p.id === id; })[0] || null;
+  }
+
+  /** A window of such a profile is still there, but the profile is not. */
+  function isRemoved(id) {
+    return !!id && profileList().length > 0 && !profileById(id);
+  }
+
+  function keepProfiles(list) {
+    people = list;
+    // Removed in another Ducky window, or another account's: its windows have nothing to show.
+    listTabIds().forEach(function (tab) {
+      if (isRemoved(profileOf(tab))) closeEditorTab(tab);
+    });
+  }
+
+  function readProfiles() {
+    return askFeatures().then(function () {
+      if (!hasProfiles()) return;
+      var mine = era;
+      return inTurn("profiles", function () { return readDoc("profiles"); }).then(function (doc) {
+        if (mine !== era) throw new Error("the account changed");
+        keepProfiles(listOf(doc));
+      });
+    });
+  }
+
+  /** Every page hears of the profiles, each with its own. */
+  function tellProfiles() {
+    pages().forEach(function (f) {
+      if (!tabOf.has(f.contentWindow)) return; // still starting: its `load` brings them
+      f.contentWindow.postMessage({
+        channel: CHANNEL, type: "profiles", profile: profileOfPage(tabOf.get(f.contentWindow)), profiles: profileList(),
+      }, "*");
+    });
+  }
+
+  function profileOfPage(tab) {
+    return profileById(profileOf(tab)) || listOf({})[0];
+  }
+
+  /** Let `change` alter the list, save it and tell everybody. */
+  function changeProfiles(change) {
+    var mine = era;
+    return changeDoc("profiles", function (doc) {
+      var list = listOf(doc);
+      return docOf(change(list) || list);
+    }).then(function (doc) {
+      if (mine !== era) throw new Error("the account changed");
+      keepProfiles(listOf(doc));
+      tellProfiles();
+      if (others) others.postMessage("changed");
+    });
+  }
+
+  if (others) others.onmessage = function () {
+    readProfiles().then(tellProfiles).catch(function () {}); // the next `load` reads them again
+  };
+
+  /** "Profile 2", or the first number after it that is free. */
+  function freeName(list) {
+    for (var n = 2; ; n++) {
+      var name = "Profile " + n;
+      if (!list.some(function (p) { return p.name === name; })) return name;
+    }
+  }
+
+  /** The first colour no profile has; with all of them taken they start over. */
+  function freeColor(list) {
+    return COLORS.filter(function (c) {
+      return !list.some(function (p) { return p.color === c; });
+    })[0] || COLORS[list.length % COLORS.length];
+  }
+
+  function addProfile(name, color) {
+    var made = null;
+    return changeProfiles(function (list) {
+      var id = randomLetters(6);
+      while (list.some(function (p) { return p.id === id; })) id = randomLetters(6);
+      made = { id: id, name: cleanName(name) || freeName(list), color: cleanColor(color) || freeColor(list) };
+      return list.concat(made);
+    }).then(function () { return made; });
+  }
+
+  /** A new name, a new colour or both; what isn't given stays. */
+  function changeProfile(id, name, color) {
+    var made = null;
+    return changeProfiles(function (list) {
+      return list.map(function (p) {
+        if (p.id !== id) return p;
+        made = { id: id, name: cleanName(name) || p.name, color: cleanColor(color) || p.color };
+        return made;
+      });
+    }).then(function () {
+      if (!made) throw new Error("This profile was removed.");
+      return made;
+    });
+  }
+
+  /** Show a profile: its newest open window, else its newest saved one, else a new one. */
+  function openProfile(id) {
+    var p = profileById(id);
+    if (!p) return Promise.reject(new Error("This profile was removed."));
+    return readWindows().catch(function () {}).then(function () {
+      var win = browserWindows().filter(function (w) { return !w.private && profileOf(w.tab) === id; })[0];
+      if (win) showWindow(win.tab, "");
+      else newWindow(id);
+      return p;
+    });
+  }
+
+  /** The app asks the person, then drops the profile's logins; only then it goes here too. */
+  function removeProfile(id) {
+    var p = profileById(id);
+    if (!id) return Promise.reject(new Error("The first profile can't be removed."));
+    if (!p) return Promise.reject(new Error("This profile was removed."));
+    var mine = era;
+    return Promise.resolve().then(function () {
+      return window.pywebview.api.browser_pane_logins("profile_remove", JSON.stringify({ profile: id }));
+    }).then(function (res) {
+      if (!res || res.ok !== true) throw new Error((res && res.error) || "Ducky didn't answer");
+      if (mine !== era) throw new Error("the account changed");
+      return changeProfiles(function (list) {
+        return list.filter(function (q) { return q.id !== id; });
+      });
+    }).then(function () {
+      Object.keys(unsaved).forEach(function (tab) {
+        if (profileOf(tab) === id) delete unsaved[tab];
+      });
+      return Promise.all([
+        changeDoc("windows", function (doc) {
+          var left = Object.assign({}, doc.windows);
+          Object.keys(left).forEach(function (tab) {
+            if (profileOf(tab) === id) delete left[tab];
+          });
+          return { windows: left };
+        }).then(keepWindows),
+        clearHistoryOf(id),
+      ]);
+    }).then(function () { return p; });
   }
 
   /** The Browser's own pages in this window, never another plugin's with a lookalike path. */
@@ -360,10 +581,10 @@
     var was = account === null ? accountNow() : account; // the app writes the new name after this
     account = now;
     era += 1;
-    cleared += 1;
     unsaved = {};
     windows = {};
-    visits = [];
+    visits = {};
+    people = null;
     tell({ type: "account", keep: was === "" });
   }
 
@@ -381,6 +602,8 @@
     Object.keys(all).forEach(function (tab) {
       var v = all[tab];
       if (tab.indexOf(TAB_PREFIX) !== 0 || isPrivateWindow(tab) || !v || !Array.isArray(v.tabs) || !v.tabs.length) return;
+      // A closed window of a profile that is gone, or that this app would open with the main one's logins.
+      if (profileOf(tab) && !profileById(profileOf(tab)) && open.indexOf(tab) < 0) return;
       out.push({ tab: tab, tabs: v.tabs, active: v.active, at: +v.at || 0, open: open.indexOf(tab) >= 0 });
     });
     open.forEach(function (tab) {
@@ -433,9 +656,15 @@
     openWindow(tab);
   }
 
-  function newWindow() {
+  function newWindow(profile) {
     closeMenu();
-    openWindow(TAB_PREFIX + "~" + Math.random().toString(36).slice(2, 8));
+    openWindow(TAB_PREFIX + "~" + (profile ? "u" + profile + randomLetters(5) : randomLetters(6)));
+  }
+
+  /** Press the close button of an editor tab. */
+  function closeEditorTab(tab) {
+    var btn = document.querySelector('[data-tab-id="' + cssEscape(tab) + '"] .editor-tab-close-btn');
+    if (btn) btn.click();
   }
 
   function randomLetters(n) {
@@ -465,9 +694,14 @@
     }).then(function (st) { hasPrivate = !!st; }, function () {});
   }
 
-  /** Open `url` in a new page tab of the first open Browser window, never of a private one. */
+  /** What the Browser's pages may offer: what the app says it can do, and "private" windows. */
+  function abilities() {
+    return hasPrivate ? features.concat("private") : features;
+  }
+
+  /** Open `url` in a new page tab of the first open window of the main profile, never of a private one. */
   function openAddress(url) {
-    var tab = listTabIds().filter(function (id) { return !isPrivateWindow(id); })[0];
+    var tab = listTabIds().filter(function (id) { return !isPrivateWindow(id) && !profileOf(id); })[0];
     if (tab && typeof window.__uefnPanelPush === "function") {
       window.__uefnPanelPush({ type: "browser_pane_new_window", pane_id: tab, url: url });
     }
@@ -489,11 +723,21 @@
     return row;
   }
 
+  /** A profile's colour and name, at the end of a row. */
+  function profileChip(p) {
+    var chip = document.createElement("span");
+    chip.className = "browser-win-profile";
+    chip.style.setProperty("--profile", p.color);
+    chip.textContent = p.name;
+    return chip;
+  }
+
   function openMenuAt(btn) {
     closeMenu();
     ensureCss();
     warm();
     var wins = browserWindows();
+    var many = profileList().length > 1;
     // menu-pop: the app cuts it out of the native pages under it.
     menuEl = document.createElement("div");
     menuEl.className = "menu-pop browser-win-menu no-drag";
@@ -515,6 +759,8 @@
       var count = document.createElement("span");
       count.className = "browser-win-count";
       count.textContent = w.open ? (w.tabs.length > 1 ? w.tabs.length + " tabs" : "open") : "closed";
+      var owner = many && !w.private && profileById(profileOf(w.tab));
+      if (owner) head.appendChild(profileChip(owner));
       head.appendChild(count);
       if (!w.open) {
         var forget = document.createElement("span");
@@ -540,7 +786,14 @@
       });
     });
     if (wins.length) menuEl.appendChild(document.createElement("hr"));
-    menuEl.appendChild(menuRow("browser-win-new", "+ New browser window", newWindow));
+    if (many) profileList().forEach(function (p) {
+      var row = menuRow("browser-win-new", "+ New window", function () { newWindow(p.id); });
+      row.title = "New window: " + p.name;
+      row.setAttribute("data-profile", p.id);
+      row.appendChild(profileChip(p));
+      menuEl.appendChild(row);
+    });
+    else menuEl.appendChild(menuRow("browser-win-new", "+ New browser window", function () { newWindow(""); }));
     if (hasPrivate) menuEl.appendChild(menuRow("browser-win-private", "+ New private window", newPrivateWindow));
     var r = btn.getBoundingClientRect();
     menuEl.style.top = Math.round(r.bottom + 4) + "px";
@@ -561,8 +814,7 @@
     menuEl = null;
   }
 
-  // The header button drops down the windows (straight to the Browser when there is none);
-  // Settings is the gear in the toolbar, brought by settings.js.
+  // The header button drops down the windows (straight to the Browser when there is none).
   var passThrough = false;
   var opening = false;
   function onTriggerClick(e) {
@@ -576,7 +828,7 @@
     if (menuEl) return closeMenu();
     if (opening) return;
     opening = true;
-    var asked = askPrivate();
+    var asked = Promise.all([askPrivate(), readProfiles().catch(function () {})]);
     // Read again (another Ducky window may have changed them), but the list never waits long.
     Promise.race([
       readWindows().then(function () {
@@ -590,7 +842,7 @@
     ]).then(function (note) {
       opening = false;
       menuNote = note;
-      if (!note && !browserWindows().length) return openBrowser();
+      if (!note && !browserWindows().length && profileList().length < 2) return openBrowser();
       openMenuAt(btn);
     });
   }
@@ -643,11 +895,103 @@
       ".browser-win-page{padding-left:23px;color:var(--text-muted,#aaa);}" +
       ".browser-win-page.is-active{color:var(--text-primary,#ddd);}" +
       ".browser-win-count{font-size:10px;font-weight:400;color:var(--text-muted,#888);}" +
+      ".browser-win-profile{display:flex;align-items:center;gap:4px;max-width:90px;font-size:10px;font-weight:400;" +
+      "overflow:hidden;white-space:nowrap;color:var(--text-muted,#aaa);}" +
+      ".browser-win-profile::before{content:'';width:8px;height:8px;border-radius:50%;flex-shrink:0;background:var(--profile);}" +
       ".browser-win-forget{padding:0 4px;border-radius:4px;color:var(--text-muted,#888);font-size:14px;line-height:1;}" +
       ".browser-win-forget:hover{background:rgba(255,255,255,.1);color:var(--text-primary,#ddd);}" +
       ".browser-win-new,.browser-win-private{color:var(--accent, #f5c451);}" +
       ".browser-win-note{margin:0;padding:6px 8px;font-size:11px;color:#ffb4b4;}";
     document.head.appendChild(style);
+  }
+
+  /* ── Settings: a page of the Browser's own (ducky://settings) ──────────── */
+
+  var loaded = new WeakSet();  // pages whose `load` was answered
+  var sections = {};           // tab id -> the settings section to show once its page has loaded
+
+  /** Bring a window that isn't private to the front and show the settings in it: the one that
+   *  asks (`from`), else the newest open one, else the newest saved one, else a new one. */
+  function openSettings(section, from) {
+    section = typeof section === "string" ? section : "";
+    function show(tab) {
+      var page = pages().filter(function (f) { return tabOf.get(f.contentWindow) === tab; })[0];
+      if (page && loaded.has(page.contentWindow)) tellSection(page.contentWindow, section);
+      else sections[tab] = section;
+      showWindow(tab, "");
+    }
+    function newest() {
+      return browserWindows().filter(function (w) { return !w.private; })[0];
+    }
+    if (from && !isPrivateWindow(from) && listTabIds().indexOf(from) >= 0) return Promise.resolve(show(from));
+    var win = newest();
+    if (win && win.open) return Promise.resolve(show(win.tab));
+    return Promise.race([
+      Promise.all([readWindows(), readProfiles()]).catch(function () {}),
+      new Promise(function (yes) { setTimeout(yes, 1000); }),
+    ]).then(function () {
+      var saved = newest();
+      show(saved ? saved.tab : TAB_PREFIX);
+    });
+  }
+
+  function tellSection(page, section) {
+    page.postMessage({ channel: CHANNEL, type: "open-settings", section: section }, "*");
+  }
+
+  function onSettingsEvent(e) {
+    openSettings(e.detail && e.detail.section);
+  }
+
+  /** Settings no longer used: gone from the prefs once, so nothing reads them by mistake. An app
+   *  without `browser_pane_logins` still keeps logins by them: there they stay until it is updated. */
+  function dropOldSettings() {
+    var host = window.__duckyPluginHost && window.__duckyPluginHost.forPlugin
+      ? window.__duckyPluginHost.forPlugin(PLUGIN_ID) : null;
+    var now = (host && host.prefs && host.prefs.get()) || {};
+    var patch = {};
+    ["keepLogins", "enableCdp"].forEach(function (id) {
+      if (now[id] !== undefined && now[id] !== null) patch[id] = null;
+    });
+    if (!Object.keys(patch).length) return;
+    Promise.resolve().then(function () {
+      return window.pywebview.api.browser_pane_logins("state");
+    }).then(function (known) {
+      if (known) host.prefs.set(patch);
+    }).catch(function () {});
+  }
+
+  /* ── What a Browser page may ask the app ──────────────────────────────── */
+
+  var LOGIN_ACTIONS = [
+    "state", "unlock", "setup", "lock", "fresh", "forget", "accounts", "account_add", "account_remove",
+    "extensions", "extension_add", "extension_set", "extension_remove", "extension_update",
+  ];
+  var APP_METHODS = [
+    "browser_pane_logins", "browser_clear_browsing_data", "browser_runtime_info", "browser_site_security",
+    "browser_sites_list", "browser_site_remove",
+  ];
+
+  /** Call an app method for the page in window `tab`. Extensions and clearing always mean that
+   *  window's own profile. No time limit: some of these wait for the person. */
+  function askAppFor(tab, name, args) {
+    args = Array.isArray(args) ? args.slice() : [];
+    var known = APP_METHODS.indexOf(name) >= 0 &&
+      (name !== "browser_pane_logins" || LOGIN_ACTIONS.indexOf(args[0]) >= 0);
+    if (!known) return Promise.reject(new Error("The Browser's pages may not ask for that."));
+    return askFeatures().then(function () {
+      if (name === "browser_pane_logins" && args[0].indexOf("extension") === 0) {
+        var given = args[1] ? JSON.parse(args[1]) : {};
+        args = [args[0], JSON.stringify(Object.assign({}, given, { profile: profileOf(tab) }))];
+      } else if (name === "browser_clear_browsing_data") {
+        // Without a kind the app clears everything, and today's app takes no profile.
+        if (typeof args[0] !== "string" || !args[0]) throw new Error("The page didn't say what to clear.");
+        args = hasProfiles() ? [args[0], profileOf(tab)] : [args[0]];
+      }
+      var a = window.pywebview.api;
+      if (typeof a[name] !== "function") throw new Error("This version of Ducky can't do that.");
+      return a[name].apply(a, args);
+    });
   }
 
   /** The plugin's settings changed (Settings, or another account's came in): open pages follow. */
@@ -661,8 +1005,10 @@
     if (!d || d.channel !== CHANNEL) return;
     if (!pages().some(function (f) { return f.contentWindow === e.source; })) return;
     var tab = typeof d.tab === "string" && d.tab.indexOf(TAB_PREFIX) === 0 ? d.tab : "";
+    var source = e.source; // the event forgets it once that page is closed
+    if (tab) tabOf.set(source, tab);
     function reply(msg) {
-      e.source.postMessage(Object.assign({ channel: CHANNEL, id: d.id }, msg), "*");
+      source.postMessage(Object.assign({ channel: CHANNEL, id: d.id }, msg), "*");
     }
     function failed(err) {
       reply({ ok: false, error: err.message });
@@ -670,19 +1016,42 @@
     if (d.type === "load") {
       var off = cacheCall("plugin_cache_get", "shield");
       off.catch(function () {});
-      readWindows().then(function () { return off; }).then(function (doc) {
+      var known = Promise.all([readProfiles(), askPrivate()]);
+      known.catch(function () {});
+      readWindows().then(function () { return known; }).then(function () { return off; }).then(function (doc) {
         // Empty, as for most people: once more, now that the windows could surely be read.
         return doc.v ? doc : cacheCall("plugin_cache_get", "shield");
       }).then(function (shield) {
+        if (isRemoved(profileOf(tab))) throw new Error("This profile was removed.");
         var win = Object.assign({}, windows, unsaved)[tab] || null;
         if (win && wanted[tab]) win = Object.assign({}, win, { active: wanted[tab] });
         delete wanted[tab];
         // Its pages load again as they were: no new visits.
         (win ? win.tabs : []).forEach(function (t) { seen[tab + "::" + t.id] = { url: t.url, at: 0 }; });
-        reply({ ok: true, window: win, shield: shield.off || [] });
+        reply({
+          ok: true, window: win, shield: shield.off || [],
+          profile: profileOfPage(tab), profiles: profileList(), features: abilities(),
+        });
+        loaded.add(source);
+        if (tab in sections) tellSection(source, sections[tab]);
+        delete sections[tab];
       }).catch(failed);
     } else if (d.type === "history") {
-      readHistory().then(function (rows) { reply({ ok: true, rows: rows }); }).catch(failed);
+      readHistory(tab).then(function (rows) { reply({ ok: true, rows: rows }); }).catch(failed);
+    } else if (d.type === "clear-history") {
+      clearHistory(tab).then(function () { reply({ ok: true }); }).catch(failed);
+    } else if (d.type === "profile") {
+      readProfiles().then(function () {
+        if (!hasProfiles()) throw new Error("This version of Ducky has no profiles.");
+        // `id` is the message's own, so the profile's comes as `profileId`.
+        var id = d.profileId;
+        if (d.op === "add") return addProfile(d.name, d.color);
+        if (typeof id !== "string") throw new Error("The page didn't say which profile.");
+        if (d.op === "change") return changeProfile(id, d.name, d.color);
+        if (d.op === "open") return openProfile(id);
+        if (d.op === "remove") return removeProfile(id);
+        throw new Error("The Browser doesn't know that.");
+      }).then(function (p) { reply({ ok: true, profile: p }); }).catch(failed);
     } else if (d.type === "shield" && typeof d.site === "string" && d.site) {
       changeDoc("shield", function (doc) {
         var off = (doc.off || []).filter(function (site) { return site !== d.site; });
@@ -695,17 +1064,17 @@
       noteWindow(tab, d.value && Array.isArray(d.value.tabs) ? d.value : null);
     } else if (d.type === "close-editor-tab") {
       // An older page doesn't name its tab: the first Browser tab.
-      var btn = document.querySelector(
-        (tab ? '[data-tab-id="' + cssEscape(tab) + '"]' : '[data-tab-id^="' + TAB_PREFIX + '"]') + " .editor-tab-close-btn");
-      if (btn) btn.click();
+      closeEditorTab(tab || listTabIds()[0] || "");
     } else if (d.type === "private-window") {
-      newPrivateWindow();
-      reply({ ok: true });
+      askPrivate().then(function () {
+        if (!hasPrivate) throw new Error("This version of Ducky has no private windows.");
+        newPrivateWindow();
+        reply({ ok: true });
+      }).catch(failed);
     } else if (d.type === "settings") {
-      // Settings come with a script of their own, which may not have loaded.
-      if (typeof shared.openSettings !== "function") return reply({ ok: false, error: "Settings aren't ready yet." });
-      shared.openSettings(typeof d.section === "string" ? d.section : "");
-      reply({ ok: true });
+      openSettings(d.section, tab).then(function () { reply({ ok: true }); }).catch(failed);
+    } else if (d.type === "app") {
+      askAppFor(tab, d.name, d.args).then(function (res) { reply({ ok: true, result: res }); }).catch(failed);
     }
   }
 
@@ -715,7 +1084,9 @@
     document.addEventListener("keydown", onKey, true);
     window.addEventListener("uefn-plugin-prefs", onPrefsChanged);
     window.addEventListener("message", onPanelMessage);
+    window.addEventListener("ducky:browser-settings", onSettingsEvent);
     wrapPanelPush();
+    dropOldSettings();
     // Pages that loaded before this script: what they asked and said until now reached nobody.
     tell({ type: "hello" });
   }
@@ -724,6 +1095,7 @@
     history: { read: readHistory, clear: clearHistory },
     openAddress: openAddress,
     newPrivateWindow: newPrivateWindow,
+    openSettings: openSettings,
   };
 
   function cleanup() {
@@ -735,8 +1107,10 @@
     document.removeEventListener("keydown", onKey, true);
     window.removeEventListener("uefn-plugin-prefs", onPrefsChanged);
     window.removeEventListener("message", onPanelMessage);
+    window.removeEventListener("ducky:browser-settings", onSettingsEvent);
     var css = document.getElementById("browser-plugin-boot-css");
     if (css) css.remove();
+    if (others) others.close();
     // A newer copy may have put its own in already.
     Object.keys(given).forEach(function (name) {
       if (shared[name] === given[name]) delete shared[name];
@@ -744,7 +1118,7 @@
   }
 
   Object.assign(shared, given);
-  // The settings scripts put their clean-up in the same slot: each keeps the one before.
+  // An older copy's clean-up may still be in the slot: it runs first.
   var bag = (window.__duckyPluginBootCleanups = window.__duckyPluginBootCleanups || {});
   var before = bag.browser;
   bag.browser = function () {

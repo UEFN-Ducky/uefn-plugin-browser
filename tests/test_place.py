@@ -39,6 +39,78 @@ def test_a_hidden_tab_is_quiet_and_says_where_it_sits_the_moment_it_is_back() ->
         assert sent[0]["visible"] is True and 0 < sent[0]["width"] < width
 
 
+SHOW = """(id) => { const el = document.createElement('div'); el.id = id; el.textContent = id;
+    el.style.cssText = 'width:200px;height:100px'; window.__closed = window.__closed || [];
+    showOver(el, () => window.__closed.push(id)); }"""
+
+
+def _over(app, name: str = "mine"):
+    """Something of ours over the page: what the app was told last."""
+    app.wait_strip(["*UEFNDUCKY"])
+    app.page.wait_for_timeout(400)
+    app.tab().evaluate(SHOW, name)
+    app.page.wait_for_timeout(400)
+    return app.calls("browser.bounds")[-1]
+
+
+def test_what_lies_over_the_page_is_a_hole_in_it() -> None:
+    with ducky() as app:
+        sent = _over(app)
+        assert sent["visible"] is True and len(sent["holes"]) == 1
+        assert (sent["holes"][0]["width"], sent["holes"][0]["height"]) == (200, 100)
+        app.tab().evaluate("hideOver()")
+        app.page.wait_for_timeout(400)
+        assert app.calls("browser.bounds")[-1]["holes"] == []
+        assert app.tab().evaluate("window.__closed") == ["mine"]
+
+
+def test_an_app_without_holes_hides_the_page_meanwhile() -> None:
+    with ducky(holes=False) as app:
+        assert _over(app)["visible"] is False
+        app.tab().evaluate("hideOver()")
+        app.page.wait_for_timeout(400)
+        assert app.calls("browser.bounds")[-1]["visible"] is True
+
+
+def test_it_goes_with_escape_a_press_outside_another_one_and_another_tab() -> None:
+    with ducky() as app:
+        _over(app, "a")
+        tab = app.tab()
+        tab.click("#a")  # a press inside keeps it
+        assert tab.is_visible("#a")
+        tab.press("body", "Escape")
+        assert tab.evaluate("window.__closed") == ["a"]
+
+        tab.evaluate(SHOW, "b")
+        tab.click("#content", position={"x": 20, "y": 300})
+        assert tab.evaluate("window.__closed") == ["a", "b"]
+
+        tab.evaluate(SHOW, "c")
+        tab.evaluate(SHOW, "d")  # one at a time
+        assert tab.evaluate("window.__closed") == ["a", "b", "c"]
+        assert tab.is_visible("#d") and tab.query_selector("#c") is None
+
+        tab.evaluate("openTab('https://a.com')")
+        assert tab.evaluate("window.__closed") == ["a", "b", "c", "d"]
+        tab.evaluate("hideOver()")  # nothing there any more: nobody is told twice
+        assert tab.evaluate("window.__closed") == ["a", "b", "c", "d"]
+
+
+def test_a_second_press_on_its_button_closes_it() -> None:
+    with ducky() as app:
+        app.wait_strip(["*UEFNDUCKY"])
+        tab = app.tab()
+        # A button of the test's own in the menu's place: ui/menu.js has its own handler.
+        tab.evaluate("show => { const b = els.menu.cloneNode(true); els.menu.replaceWith(b); els.menu = b;"
+                     " b.addEventListener('click', () => (0, eval)(show)('m')); }", SHOW)
+        tab.click("#menu")
+        assert tab.is_visible("#m")
+        tab.click("#menu")
+        assert tab.query_selector("#m") is None and tab.evaluate("window.__closed") == ["m"]
+        tab.click("#menu")
+        assert tab.is_visible("#m")
+
+
 def test_a_tab_on_screen_still_follows_its_panel() -> None:
     with ducky() as app:
         page = app.page
