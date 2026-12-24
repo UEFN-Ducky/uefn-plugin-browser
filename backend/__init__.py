@@ -121,6 +121,15 @@ _LOCAL_HOST = re.compile(r"^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?([/?#]|$)", r
 _PRIVATE_AGENT = "privateagent"
 _LOCKED_NOTE = "The person's saved logins are locked, so this page is private."
 
+# Page tabs and Browser windows the person turned agents off for (the switches in the Browser,
+# ui/agents.js): pane ids and window ids in one comma-separated setting. It only takes access
+# away: which sites agents may use stays with the app.
+_AGENTS_OFF_PREF = "agentsOff"
+# Where an agent opens pages while the Browser tab it would use is turned off for agents.
+_AGENT_WINDOW = "agents"
+_OFF_NOTE = ("The person turned agents off for this %s. Don't ask them to turn it on unless they bring it up; "
+             "browser_open(url) opens a page elsewhere.")
+
 
 def _dumps(obj: Any) -> str:
     return json.dumps(obj, indent=2, default=str)
@@ -133,6 +142,32 @@ def _address(url: str) -> str:
 
 def _window_of(pane_id: str) -> str:
     return str(pane_id or "").split("::", 1)[0]
+
+
+def _agents_off() -> set[str]:
+    """The page tabs and windows agents are kept out of. A list that can't be read raises: no
+    page is used on a guess."""
+    try:
+        try:
+            from backend.plugin_api import prefs_plugin_get
+        except ImportError:  # app older than backend.plugin_api
+            from frontend.ui_web.plugin_host_api import prefs_plugin_get
+    except ImportError:
+        return set()
+    prefs = prefs_plugin_get("browser")
+    raw = prefs.get(_AGENTS_OFF_PREF) if isinstance(prefs, dict) else ""
+    return {part for part in str(raw or "").split(",") if part}
+
+
+def _off_by(pane_id: str, off: set[str] | None = None) -> str:
+    """What the person turned agents off for: "window", "tab" or "" (agents may use the pane)."""
+    off = _agents_off() if off is None else off
+    return "window" if _window_of(pane_id) in off else "tab" if pane_id in off else ""
+
+
+def _off_error(pane_id: str) -> str:
+    by = _off_by(pane_id) if pane_id else ""
+    return _OFF_NOTE % ("Browser window" if by == "window" else "page tab") if by else ""
 
 
 def _locked(pane_id: str) -> bool:
@@ -184,6 +219,11 @@ def _browser_tab(front: bool = False) -> tuple[str, str]:
     pid, why = _open_tab(front)
     if pid and not front and _locked(pid):
         return _open_tab(False, _PRIVATE_AGENT)
+    if pid and not front and _off_by(pid):
+        # Their tab stays as it is: the agent's page goes to a window of its own.
+        pid, why = _open_tab(False, _AGENT_WINDOW)
+        if pid and _off_error(pid):
+            return "", _off_error(pid)
     return pid, why
 
 
@@ -207,7 +247,8 @@ def _open_tab(front: bool, instance: str = "") -> tuple[str, str]:
         return "", "Ducky's window isn't open, so there is no Browser tab to show the page in."
     if instance and (opened.get("error") or not opened.get("tab")):
         # Any other Browser tab would be the locked one.
-        return "", f"The private Browser window didn't open ({opened.get('error') or 'no tab'})."
+        kind = "private" if instance == _PRIVATE_AGENT else "separate"
+        return "", f"The {kind} Browser window didn't open ({opened.get('error') or 'no tab'})."
     # The tab Ducky opened; with other Browser tabs open, the page goes to this one.
     # An app that can't open plugin tabs answers with an error: then any Browser tab
     # the person opens while this waits will do.
@@ -372,8 +413,18 @@ def _in_app() -> bool:
     return getattr(browser_overlay, "_main_window", None) is not None
 
 
+def _secret_headers() -> dict[str, str]:
+    """The header Ducky's window asks of every caller on this PC (without it: HTTP 401)."""
+    try:
+        from backend.uefn_plugins.plugin_host.events import local_secret_headers
+    except ImportError:  # an app from before the secret asks for none
+        return {}
+    return local_secret_headers()
+
+
 def _app_call(method: str, params: dict[str, Any], timeout_s: float = 240.0) -> dict[str, Any]:
     """Run this plugin's panel RPC ``method`` in Ducky's window process."""
+    import urllib.error
     import urllib.request
 
     try:
@@ -385,12 +436,18 @@ def _app_call(method: str, params: dict[str, Any], timeout_s: float = 240.0) -> 
     request = urllib.request.Request(
         f"http://127.0.0.1:{PANEL_LISTENER_PORT - 1}/__panel_api/plugin_call",
         data=body,
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", **_secret_headers()},
         method="POST",
     )
     try:
         with urllib.request.urlopen(request, timeout=timeout_s) as response:
             payload = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        with exc:
+            if exc.code == 401:
+                return {"ok": False, "error": "Ducky's window is open but refused this call (401): the Web Browser "
+                                              "plugin and the app don't match. Update both."}
+            return {"ok": False, "error": f"Ducky's window refused this call (HTTP {exc.code})."}
     except (OSError, ValueError) as exc:
         return {"ok": False, "error": f"Ducky's window didn't answer ({exc}). Is Ducky open?"}
     result = payload.get("result", payload) if isinstance(payload, dict) else None
@@ -529,9 +586,13 @@ def _open_node(ctx: dict[str, Any]) -> dict[str, Any]:
 
 
 def _limited(pane: dict[str, Any]) -> dict[str, Any]:
-    """A page on a site agents may not use shows its site name only."""
+    """A page on a site agents may not use shows its site name only; one the person turned
+    agents off for shows nothing but that."""
     from urllib.parse import urlsplit
 
+    by = _off_by(str(pane.get("pane_id") or ""))
+    if by:
+        return {"pane_id": pane["pane_id"], "agents_off": by}
     if not pane.get("limited"):
         return pane
     return {"pane_id": pane.get("pane_id", ""), "site": urlsplit(str(pane.get("url") or "")).hostname or "", "limited": True}
@@ -569,7 +630,9 @@ def navigate_page(url: str, pane_id: str = "") -> dict[str, Any]:
 
     address = _address(url)
     pid = browser_overlay.pick_pane_id(pane_id)
-    if not pid or (not pane_id and _locked(pid)):
+    if pid and pane_id and _off_error(pid):
+        return {"ok": False, "error": _off_error(pid)}
+    if not pid or (not pane_id and (_locked(pid) or _off_by(pid))):
         problem = _check_address(address)
         if problem:
             return {"ok": False, "error": problem}
@@ -592,6 +655,8 @@ def run_command(command: str, pane_id: str = "") -> dict[str, Any]:
     pid = browser_overlay.pick_pane_id(pane_id)
     if not pid:
         return {"ok": False, "error": "no browser pane open — open the Browser tab first"}
+    if _off_error(pid):
+        return {"ok": False, "error": _off_error(pid)}
     return browser_overlay.command(pid, command)
 
 
@@ -613,7 +678,8 @@ def site_security(pane_id: str = "") -> dict[str, Any]:
     except ImportError:  # app older than backend.plugin_api
         from frontend.ui_web import browser_overlay
 
-    return browser_overlay.site_security_info(pane_id)
+    why = _off_error(browser_overlay.pick_pane_id(pane_id))
+    return {"ok": False, "error": why} if why else browser_overlay.site_security_info(pane_id)
 
 
 class _NeedSite(Exception):
@@ -644,6 +710,8 @@ def _agent_page(pane_id: str, conv_id: str) -> tuple[str, str]:
                         "window instead.")
     if not pid:
         return "", "No Browser tab is open. browser_open(url) first."
+    if _off_error(pid):
+        return "", _off_error(pid)
     state = browser_overlay.get_state(pid)
     url = str(state.get("url") or "")
     parts = urlsplit(url)
@@ -1343,14 +1411,19 @@ def tabs_info() -> dict[str, Any]:
         from frontend.ui_web import browser_overlay
 
     active = browser_overlay.pick_pane_id()
+    off = _agents_off()
     rows = []
+    windows: dict[str, dict[str, Any]] = {}
     for p in _page_tabs():
-        if p.get("limited"):
+        window = _window_of(p["pane_id"])
+        group = windows.setdefault(window, {"window": window, "agents": window not in off, "tabs": []})
+        group["tabs"].append(p["pane_id"])
+        if p.get("limited") or _off_by(p["pane_id"], off):
             rows.append({**_limited(p), "active": p["pane_id"] == active})
         else:
             rows.append({"pane_id": p["pane_id"], "url": p.get("url", ""), "title": p.get("title", ""),
                          "active": p["pane_id"] == active})
-    return {"ok": True, "tabs": rows}
+    return {"ok": True, "tabs": rows, "windows": list(windows.values())}
 
 
 def new_tab(url: str = "") -> dict[str, Any]:
@@ -1398,6 +1471,8 @@ def _tab_command(action: str, pane_id: str) -> dict[str, Any]:
     app, _, tab = (pane_id or "").partition("::")
     if not tab or not any(p["pane_id"] == pane_id for p in _page_tabs()):
         return {"ok": False, "error": f"No page tab {pane_id!r}. browser_tabs lists them."}
+    if _off_error(pane_id):
+        return {"ok": False, "error": _off_error(pane_id)}
     return browser_overlay.push_tab_command(app, action, tab=tab)
 
 
@@ -1553,6 +1628,8 @@ def register(api) -> None:
     @api.tool(name="browser_tabs", intent=INTENT)
     def browser_tabs() -> str:
         """The page tabs open inside the Browser tab: pane_id, url, title, and which is on screen.
+        windows groups them by Browser window. agents_off: the person turned agents off for that
+        tab or its whole window, so nothing else about it is told and no tool works on it.
         A tab on a site the person hasn't let agents use shows only its site name (limited: true):
         its address and title stay private until they allow it. Every browser_* tool takes
         pane_id to act on one tab; without it, the tab on screen."""

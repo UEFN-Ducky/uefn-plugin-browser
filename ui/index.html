@@ -380,6 +380,10 @@
     <div id="tabs" role="tablist" aria-label="Browser tabs"></div>
     <button type="button" id="newtab" title="New tab (Ctrl+T)" aria-label="New tab">+</button>
     <span id="savenote" role="status"></span>
+    <button type="button" id="agents-window" disabled>
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="4" y="9" width="16" height="11" rx="2"/><path d="M12 9V4M9 14v1M15 14v1"/><path class="slash" d="M3 3l18 18"/></svg>
+      <span class="label">Agents on</span>
+    </button>
   </div>
   <div id="toolbar">
     <span id="private-label" hidden>Private</span>
@@ -412,6 +416,9 @@
     <button id="shield" hidden title="Ads and trackers blocked" aria-label="Ad and tracker blocking for this site">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z"/></svg>
       <span id="shield-count"></span>
+    </button>
+    <button id="agents" disabled aria-label="Agents may use this tab">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="4" y="9" width="16" height="11" rx="2"/><path d="M12 9V4M9 14v1M15 14v1"/><path class="slash" d="M3 3l18 18"/></svg>
     </button>
     <button id="home" title="Home" aria-label="Home">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/></svg>
@@ -575,6 +582,7 @@ function renderTabs() {
     el.setAttribute("aria-selected", String(t.id === activeTab));
     if (strip.children[i] !== el) strip.insertBefore(el, strip.children[i] || null);
   });
+  paintAgents();
   saveWindow();
 }
 
@@ -736,8 +744,12 @@ function openTab(url, id) {
  *  opening its address again would start the sign-in over, without the page that asked. */
 function onNewWindow(ev) {
   const id = subOf(ev.adopted || "");
-  if (!ev.adopted) return ev.url ? openTab(ev.url) : undefined;
+  if (!ev.adopted) {
+    if (ev.url) agentsFollow(subOf(ev.pane_id), openTab(ev.url));
+    return;
+  }
   if (!TAB_ID.test(id)) return;
+  agentsFollow(subOf(ev.pane_id), id);
   if (!tabById(id)) {
     tabs.push({ id, url: String(ev.url || ""), title: "", loading: true, popup: true, opener: subOf(ev.pane_id) });
   }
@@ -779,7 +791,7 @@ function closeTab(id) {
   const i = tabs.findIndex((t) => t.id === id);
   if (i < 0) return;
   const [gone] = tabs.splice(i, 1);
-  call("browser.close", { tab: id }).catch(() => {});
+  call("browser.close", { tab: id }).then(() => agentsForget(id, !tabs.length), () => {});
   if (activeTab === id) {
     activeTab = "";
     // A popup's page is where the person was before it.
@@ -1290,6 +1302,7 @@ async function loadPrefs() {
   }
   settings = prefs;
   paintPrivate();
+  setAgentsOff(prefs[AGENTS_OFF]);
   const text = (id) => (typeof prefs[id] === "string" ? prefs[id].trim() : "");
   homepage = text("homepage").replace(/\/+$/, "") || HOMEPAGE_DEFAULT;
   // Ship moved off DuckDuckGo — rewrite the old default once so Home isn't stuck.
@@ -1372,6 +1385,7 @@ async function boot(attempt, since = Date.now(), start = ++startNo) {
 </script>
 <script src="place.js"></script>
 <script src="shield.js"></script>
+<script src="agents.js"></script>
 <script src="notices.js"></script>
 <script src="sleep.js"></script>
 <script>

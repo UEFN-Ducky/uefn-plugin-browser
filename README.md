@@ -18,6 +18,7 @@ Logins are kept by default. In the Browser's settings the person can lock them w
 | `ui/index.html` | A Browser window's page: tab strip, toolbar, address bar |
 | `ui/place.js` | Where the native page sits, and putting back one that was hidden by mistake |
 | `ui/shield.js` | The ad and tracker button |
+| `ui/agents.js` | The switches that keep agents out of a page tab or a whole window |
 | `ui/notices.js` | What the page area says: waiting, failed, locked, a downloaded program |
 | `ui/sleep.js` | Unloading pages nobody used for a while |
 | `ui/boot.js` | In Ducky's own window: the globe's menu, and everything that is saved |
