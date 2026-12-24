@@ -794,14 +794,14 @@ function saveWindow() {
   parent.postMessage({ channel: BOOT, type: "window-state", tab: myTab, value }, "*");
 }
 
-const STARTING = "Ducky is still starting.";
+const BUSY = "Ducky is still busy.";
 
 /** `id` is the message's own number (request): a profile's goes along as `profileId`. Before one is
  *  removed the app asks the person, and waits for them. */
 function askBoot(type, params = {}) {
   const msg = { channel: BOOT, type, tab: myTab, ...params };
   if (type === "profile") msg.profileId = params.profileId ?? params.id;
-  return request(msg, type === "profile" && params.op === "remove" ? APP_WAIT_MS : 15000, STARTING);
+  return request(msg, type === "profile" && params.op === "remove" ? APP_WAIT_MS : 15000, BUSY);
 }
 
 /** The app may ask the person first (adding an extension), or fetch something large. */
@@ -814,7 +814,7 @@ async function askApp(name, args = []) {
 }
 
 function within(ms, work) {
-  return Promise.race([work, new Promise((_, no) => setTimeout(() => no(new Error(STARTING)), Math.max(ms, 0)))]);
+  return Promise.race([work, new Promise((_, no) => setTimeout(() => no(new Error(BUSY)), Math.max(ms, 0)))]);
 }
 
 function onBootMessage(d) {
@@ -917,7 +917,7 @@ async function restoreLater(start = startNo, wait = 2000) {
     renderTabs();
   } catch (err) {
     if (start !== startNo) return;
-    note("Your saved tabs can't be read yet. " + err.message);
+    note(err.message.replace(/\.?$/, ".") + " Your saved tabs come back by themselves.");
     setTimeout(() => restoreLater(start, Math.min(wait * 1.5, 10000)), wait);
   }
 }

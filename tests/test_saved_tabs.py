@@ -81,7 +81,7 @@ def test_tabs_locked_at_the_start_come_back_and_are_never_replaced() -> None:
     mine = {"v": 1, "windows": {MAIN: _window("https://a.com", "https://b.com", active=1)}}
     with ducky(saved={"windows": mine}, locked=True) as app:
         note = app.tab().wait_for_selector("#savenote:not(:empty)", timeout=15000)
-        assert LOCKED in note.text_content()
+        assert note.text_content() == f"{LOCKED} Your saved tabs come back by themselves."
         app.wait_strip(["*UEFNDUCKY"])  # the Browser works meanwhile
         assert app.saved("windows") == mine
 
@@ -127,6 +127,17 @@ def test_a_slow_answer_still_brings_the_tabs_back() -> None:
     with ducky(saved=saved, slow=3500) as app:
         app.wait_strip(["*A", "B"])
         assert app.loaded() == ["https://a.com"]  # no homepage opened in between
+
+
+def test_the_tabs_never_wait_for_an_app_that_is_busy_with_the_logins() -> None:
+    saved = {"windows": {"v": 1, "windows": {MAIN: _window("https://a.com", "https://b.com")}}}
+    with ducky(saved=saved, boot_after=600) as app:
+        app.page.evaluate("() => { window.__apiAnswers.browser_pane_logins = new Promise((done) => { window.__loginsAnswer = done; }); }")
+        app.wait_strip(["*A", "B"])
+        assert app.tab().text_content("#savenote") == "" and app.tab().evaluate("features") == []
+        # The answer comes after all: private windows are offered from then on.
+        app.page.evaluate("window.__loginsAnswer({ ok: true })")
+        app.tab().wait_for_function("features.includes('private')")
 
 
 def test_an_address_typed_while_the_browser_still_starts_is_not_lost() -> None:

@@ -144,6 +144,8 @@ def test_a_refused_call_does_not_say_ducky_is_closed(monkeypatch) -> None:
     _window(monkeypatch, refuse)
     error = plugin._app_call("tabs", {})["error"]
     assert "401" in error and "Is Ducky open" not in error
+    # Dec 24 2026: it said to update both, with the newest of both; an old Ducky had the port.
+    assert "another UEFN Ducky" in error and "pdate both" not in error
 
 
 # ── The switches themselves ──

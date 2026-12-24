@@ -445,11 +445,13 @@ def _app_call(method: str, params: dict[str, Any], timeout_s: float = 240.0) -> 
     except urllib.error.HTTPError as exc:
         with exc:
             if exc.code == 401:
-                return {"ok": False, "error": "Ducky's window is open but refused this call (401): the Web Browser "
-                                              "plugin and the app don't match. Update both."}
+                return {"ok": False, "error": "Ducky's window refused this call (401). Most likely another UEFN Ducky "
+                                              "still runs without a window, like the one from before an update. Exit "
+                                              "Ducky, end every UEFN-Ducky left in Task Manager, then start it again."}
             return {"ok": False, "error": f"Ducky's window refused this call (HTTP {exc.code})."}
     except (OSError, ValueError) as exc:
-        return {"ok": False, "error": f"Ducky's window didn't answer ({exc}). Is Ducky open?"}
+        return {"ok": False, "error": f"Ducky's window didn't answer ({exc}). Is Ducky open? If it is, exit it and "
+                                      "start it again."}
     result = payload.get("result", payload) if isinstance(payload, dict) else None
     return result if isinstance(result, dict) else {"ok": False, "error": "Ducky's window sent an unreadable answer."}
 

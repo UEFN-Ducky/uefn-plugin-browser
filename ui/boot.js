@@ -431,12 +431,13 @@
     });
   }
 
-  /** Every page hears of the profiles, each with its own. */
+  /** Every page hears of the profiles, each with its own, and of what the app can do. */
   function tellProfiles() {
     pages().forEach(function (f) {
       if (!tabOf.has(f.contentWindow)) return; // still starting: its `load` brings them
       f.contentWindow.postMessage({
         channel: CHANNEL, type: "profiles", profile: profileOfPage(tabOf.get(f.contentWindow)), profiles: profileList(),
+        features: abilities(),
       }, "*");
     });
   }
@@ -686,12 +687,21 @@
   var hasPrivate = false;
 
   /** Learn whether the app has private windows. They came with `browser_pane_logins`: an app that
-   *  refuses it would keep such a window's logins with all the others, so it isn't offered there. */
+   *  refuses it would keep such a window's logins with all the others, so it isn't offered there.
+   *  Nobody waits long for an app that is busy with the logins: the saved tabs come with this
+   *  answer (Dec 24 2026). A late one still reaches the pages. */
   function askPrivate() {
     if (hasPrivate) return Promise.resolve();
-    return Promise.resolve().then(function () {
-      return window.pywebview.api.browser_pane_logins("state");
-    }).then(function (st) { hasPrivate = !!st; }, function () {});
+    var late = false;
+    return Promise.race([
+      Promise.resolve().then(function () {
+        return window.pywebview.api.browser_pane_logins("state");
+      }).then(function (st) {
+        hasPrivate = !!st;
+        if (late && hasPrivate) tellProfiles();
+      }, function () {}),
+      new Promise(function (go) { setTimeout(function () { late = true; go(); }, 3000); }),
+    ]);
   }
 
   /** What the Browser's pages may offer: what the app says it can do, and "private" windows. */
