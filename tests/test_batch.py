@@ -21,12 +21,12 @@ def _page(monkeypatch, names: list[str]) -> dict:
 
     def evaluate(pid, js, timeout_s=0):
         if "tiers" in js:  # _FIND_JS
-            want = js.rsplit("})(", 1)[1].split(",")[0].strip().strip('"')
+            want = js.rsplit("})(", 2)[1].split(",")[0].strip().strip('"')
             if want in names:
                 page["marked"] = want
                 return {"ok": True, "value": {"ok": True, "found": True, "count": 1}}
             return {"ok": True, "value": {"ok": True, "found": False, "count": 0, "names": names}}
-        if "getBoundingClientRect" in js:
+        if "scrollIntoView" in js:  # _POINT_JS
             return {"ok": True, "value": {"ok": True, "x": 10, "y": 10, "secret": False}}
         if "disabled:" in js:
             return {"ok": True, "value": {"ok": True, "tag": "input", "type": "text", "checked": False, "disabled": False}}

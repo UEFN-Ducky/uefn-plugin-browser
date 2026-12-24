@@ -111,7 +111,7 @@ def test_an_older_app_shows_no_login_settings() -> None:
     with ducky() as app:  # it has neither browser_pane_logins nor browser_sites_list
         app.wait_strip(["*UEFNDUCKY"])
         _open(app)
-        app.page.wait_for_function("document.querySelectorAll('#bs-logins section[data-ready]').length === 2")
+        app.page.wait_for_function("document.querySelectorAll('#bs-logins section[data-ready]').length === 3")
         assert app.page.inner_text("#bs-logins") == ""
 
 

@@ -24,7 +24,7 @@ def _page(monkeypatch, kind: dict, *, point: dict | None = None, choose: dict | 
 
     def evaluate(pid, js, timeout_s=0):
         page["scripts"].append(js)
-        if js is plugin._POINT_JS % "e3" or "getBoundingClientRect" in js:
+        if "scrollIntoView" in js:  # _POINT_JS
             return {"ok": True, "value": point or {"ok": True, "x": 10, "y": 10, "secret": False, "covered": ""}}
         if "HTMLSelectElement" in js:
             return {"ok": True, "value": choose or {}}

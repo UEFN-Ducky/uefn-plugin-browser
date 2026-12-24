@@ -805,7 +805,7 @@ def capture_page(pane_id: str = "", conv_id: str = "", width: int = 0, height: i
 _READ_JS = r"""(() => ({
   title: document.title,
   url: location.href,
-  text: (document.body ? document.body.innerText : '').slice(0, %d),
+  text: duckyText().slice(0, %d),
 }))()"""
 
 
@@ -837,10 +837,10 @@ _LOOK_JS = r"""(() => {
   const sel = 'a[href], button, input:not([type=hidden]), textarea, select, summary, [contenteditable=""], ' +
     '[contenteditable="true"], [role=button], [role=link], [role=tab], [role=menuitem], [role=option], ' +
     '[role=checkbox], [role=switch], [role=textbox], [role=combobox], [tabindex]:not([tabindex="-1"])';
-  document.querySelectorAll('[data-ducky-ref]').forEach((e) => e.removeAttribute('data-ducky-ref'));
+  duckyAll('[data-ducky-ref]').forEach((e) => e.removeAttribute('data-ducky-ref'));
   const elements = [];
-  for (const el of document.querySelectorAll(sel)) {
-    const r = el.getBoundingClientRect();
+  for (const el of duckyAll(sel)) {
+    const r = duckyBox(el);
     if (r.width < 2 || r.height < 2 || r.bottom < 0 || r.right < 0 || r.top > innerHeight || r.left > innerWidth) continue;
     const st = getComputedStyle(el);
     if (st.visibility === 'hidden' || st.display === 'none' || Number(st.opacity) === 0) continue;
@@ -858,8 +858,9 @@ _LOOK_JS = r"""(() => {
     elements.push(row);
     if (elements.length >= 150) break;
   }
+  const closed = duckyClosed();
   return {title: document.title, url: location.href, scrolled: Math.round(scrollY),
-          text: (document.body ? document.body.innerText : '').slice(0, MAX), elements};
+          text: duckyText().slice(0, MAX), elements, ...(closed.length ? {other_frames: closed} : {})};
 })()"""
 
 # Scrolls one marked element into view and gives its centre in viewport CSS px, once it stops
@@ -867,24 +868,24 @@ _LOOK_JS = r"""(() => {
 # scroll ran, so the click landed where the button had been and its form never submitted.
 # covered: a fixed or sticky thing (a cookie banner, a header) a click there would hit instead.
 _POINT_JS = r"""(async () => {
-  const el = document.querySelector('[data-ducky-ref="%s"]');
+  const el = duckyOne('[data-ducky-ref="%s"]');
   if (!el) return {ok: false};
   el.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  let r = el.getBoundingClientRect();
+  let r = duckyBox(el);
   for (const end = Date.now() + 2000; Date.now() < end;) {
     await sleep(60);
-    const now = el.getBoundingClientRect();
+    const now = duckyBox(el);
     if (now.top === r.top && now.left === r.left) break;
     r = now;
   }
   const x = r.left + r.width / 2, y = r.top + r.height / 2;
   let covered = '';
-  const hit = document.elementFromPoint(x, y);
-  const mine = (n) => n === el || el.contains(n) || [...(el.labels || [])].some((l) => l.contains(n));
-  if (hit && !mine(hit)) {
-    for (let n = hit; n && n !== document.body; n = n.parentElement) {
-      if (n.contains(el)) break;
+  const over = duckyUp(duckyHit(x, y)), around = duckyUp(el);
+  const mine = over.includes(el) || [...(el.labels || [])].some((l) => over.includes(l));
+  if (over.length && !mine) {
+    for (const n of over) {
+      if (n === document.body || around.includes(n)) break;
       if (/fixed|sticky/.test(getComputedStyle(n).position)) {
         covered = (n.getAttribute('aria-label') || n.innerText || n.tagName).trim().replace(/\s+/g, ' ').slice(0, 60);
         break;
@@ -897,7 +898,7 @@ _POINT_JS = r"""(async () => {
 
 # What kind of box a marked element is, so browser_type fills it the way it takes input.
 _KIND_JS = r"""(() => {
-  const el = document.querySelector('[data-ducky-ref="%s"]');
+  const el = duckyOne('[data-ducky-ref="%s"]');
   if (!el) return {ok: false};
   const tag = el.tagName.toLowerCase();
   const secret = el.type === 'password' || /one-time-code|password/.test(el.autocomplete || '');
@@ -907,7 +908,7 @@ _KIND_JS = r"""(() => {
 
 # Picks a dropdown option by its value or its label (exact, then starting with, then containing).
 _CHOOSE_JS = r"""((ref, want) => {
-  const el = document.querySelector(`[data-ducky-ref="${ref}"]`);
+  const el = duckyOne(`[data-ducky-ref="${ref}"]`);
   if (!el) return {ok: false};
   const norm = (s) => String(s).trim().replace(/\s+/g, ' ').toLowerCase();
   const opts = [...el.options].filter((o) => !o.disabled), w = norm(want);
@@ -925,7 +926,7 @@ _CHOOSE_JS = r"""((ref, want) => {
 
 # Sets a date, time, colour or range box, which typed text never fills (Chromium edits them in parts).
 _SET_VALUE_JS = r"""((ref, want) => {
-  const el = document.querySelector(`[data-ducky-ref="${ref}"]`);
+  const el = duckyOne(`[data-ducky-ref="${ref}"]`);
   if (!el) return {ok: false};
   el.focus();
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, want);
@@ -949,12 +950,83 @@ _NO = {"false", "no", "off", "0", "uncheck", "unchecked", "untick", ""}
 
 # Focuses one marked box and gives back what it holds, so typing can be checked.
 _FIELD_JS = r"""(() => {
-  const el = document.querySelector('[data-ducky-ref="%s"]');
+  const el = duckyOne('[data-ducky-ref="%s"]');
   if (!el) return {ok: false};
-  if (document.activeElement !== el && !el.contains(document.activeElement)) el.focus();
+  const active = el.getRootNode().activeElement;
+  if (active !== el && !el.contains(active)) el.focus();
   const value = 'value' in el ? el.value : el.innerText;
   return {ok: true, value: String(value == null ? '' : value).slice(0, 20000)};
 })()"""
+
+# Most page scripts search through these. A page's parts can sit in shadow roots (Reddit, web
+# components) or in frames of its own site, where `document.querySelector` finds nothing.
+_DEEP_JS = r"""
+  const duckyClosed = () => duckyRoots().flatMap((r) => [...r.querySelectorAll('iframe')]).filter((f) => {
+    const b = duckyBox(f);
+    try { if (f.contentDocument) return false; } catch (e) {}
+    return b.width > 30 && b.height > 30 && b.bottom > 0 && b.top < innerHeight;
+  }).map((f) => { try { return new URL(f.src).hostname; } catch (e) { return ''; } }).filter(Boolean);
+  const duckyRoots = () => {
+    const out = [];
+    const walk = (root) => {
+      out.push(root);
+      for (const el of root.querySelectorAll('*')) {
+        if (el.shadowRoot) walk(el.shadowRoot);
+        if (el.tagName === 'IFRAME') { try { if (el.contentDocument && el.contentDocument.body) walk(el.contentDocument); } catch (e) {} }
+      }
+    };
+    walk(document);
+    return out;
+  };
+  const duckyAll = (sel) => duckyRoots().flatMap((r) => [...r.querySelectorAll(sel)]);
+  const duckyOne = (sel) => { for (const r of duckyRoots()) { const el = r.querySelector(sel); if (el) return el; } return null; };
+  // Where an element is in the whole page's view, also from inside a frame.
+  const duckyBox = (el) => {
+    const r = el.getBoundingClientRect();
+    let x = r.left, y = r.top;
+    for (let w = el.ownerDocument.defaultView; w && w !== window && w.frameElement; w = w.parent) {
+      const f = w.frameElement, b = f.getBoundingClientRect();
+      x += b.left + f.clientLeft;
+      y += b.top + f.clientTop;
+    }
+    return {left: x, top: y, width: r.width, height: r.height, right: x + r.width, bottom: y + r.height};
+  };
+  const duckyHit = (x, y) => {
+    let el = document.elementFromPoint(x, y);
+    for (;;) {
+      let inner = null;
+      if (el && el.shadowRoot) inner = el.shadowRoot.elementFromPoint(x, y);
+      else if (el && el.tagName === 'IFRAME') {
+        const b = duckyBox(el);
+        try { inner = el.contentDocument.elementFromPoint(x - b.left - el.clientLeft, y - b.top - el.clientTop); } catch (e) {}
+        if (inner) { x -= b.left + el.clientLeft; y -= b.top + el.clientTop; }
+      }
+      if (!inner || inner === el) return el;
+      el = inner;
+    }
+  };
+  // The element and everything around it, out through shadow roots and frames.
+  const duckyUp = (el) => {
+    const out = [];
+    while (el) {
+      out.push(el);
+      const root = el.getRootNode();
+      el = el.parentElement || root.host || (root.defaultView && root.defaultView !== window ? root.defaultView.frameElement : null);
+    }
+    return out;
+  };
+  const duckyText = () => duckyRoots().map((r) => r.body ? r.body.innerText :
+    [...r.children].filter((c) => !/^(STYLE|SCRIPT|LINK)$/.test(c.tagName)).map((c) => c.innerText || '').join('\n'))
+    .filter((t) => t.trim()).join('\n');
+"""
+
+
+def _deep(js: str) -> str:
+    return "(() => {" + _DEEP_JS + " return (" + js + ");})()"
+
+
+(_READ_JS, _LOOK_JS, _POINT_JS, _KIND_JS, _CHOOSE_JS, _SET_VALUE_JS, _FIELD_JS) = map(
+    _deep, (_READ_JS, _LOOK_JS, _POINT_JS, _KIND_JS, _CHOOSE_JS, _SET_VALUE_JS, _FIELD_JS))
 
 _REF = re.compile(r"^e\d{1,4}$")
 
@@ -994,11 +1066,11 @@ def _input(pid: str, method: str, params: dict[str, Any]) -> str:
     return "" if got.get("ok") else str(got.get("error") or f"{method} failed")
 
 
-def _click_ref(pid: str, ref: str, typing: bool = False) -> str:
-    """A real mouse click (trusted by the page) on the centre of a looked-at element; '' or why not.
-    *typing*: refuse a password or one-time-code box, which only the person fills in."""
+def _spot(pid: str, ref: str, typing: bool = False, covered: bool = False) -> tuple[float, float, str]:
+    """(x, y, '') of a looked-at element's centre on screen, or why not. *covered*: also under
+    something else."""
     if not _REF.match(ref or ""):
-        return f"{ref!r} isn't a ref. browser_look first and use one of its refs (e1, e2…)."
+        return 0, 0, f"{ref!r} isn't a ref. browser_look first and use one of its refs (e1, e2…)."
     try:
         from backend.plugin_api import browser_overlay
     except ImportError:  # app older than backend.plugin_api
@@ -1007,37 +1079,86 @@ def _click_ref(pid: str, ref: str, typing: bool = False) -> str:
     got = browser_overlay.evaluate(pid, _POINT_JS % ref, timeout_s=10.0)
     point = got.get("value") if got.get("ok") and isinstance(got.get("value"), dict) else {}
     if not point.get("ok"):
-        return f"{ref} isn't on the page any more. browser_look again."
+        return 0, 0, f"{ref} isn't on the page any more. browser_look again."
     if typing and point.get("secret"):
-        return f"{ref} is a password or sign-in code box: the person types that themselves."
-    if point.get("covered"):
-        return (f"{ref} is under {point['covered']!r} on screen, which would get the click instead. "
-                "Close it or scroll past it (browser_look), then try again.")
-    x, y = float(point["x"]), float(point["y"])
-    for kind in ("mouseMoved", "mousePressed", "mouseReleased"):
-        params: dict[str, Any] = {"type": kind, "x": x, "y": y}
-        if kind != "mouseMoved":
-            params.update(button="left", clickCount=1)
-        why = _input(pid, "Input.dispatchMouseEvent", params)
+        return 0, 0, f"{ref} is a password or sign-in code box: the person types that themselves."
+    if point.get("covered") and not covered:
+        return 0, 0, (f"{ref} is under {point['covered']!r} on screen, which would get the click instead. "
+                      "Close it or scroll past it (browser_look), then try again.")
+    return float(point["x"]), float(point["y"]), ""
+
+
+def _mouse(pid: str, *moves: tuple[str, float, float, dict[str, Any]]) -> str:
+    for kind, x, y, more in moves:
+        why = _input(pid, "Input.dispatchMouseEvent", {"type": kind, "x": x, "y": y, **more})
         if why:
             return why
     return ""
 
 
-def _press(pid: str, key: str) -> str:
+def _click_at(pid: str, x: float, y: float, button: str = "left", times: int = 1) -> str:
+    presses = [(kind, x, y, {"button": button, "clickCount": n})
+               for n in range(1, times + 1) for kind in ("mousePressed", "mouseReleased")]
+    return _mouse(pid, ("mouseMoved", x, y, {}), *presses)
+
+
+def _click_ref(pid: str, ref: str, typing: bool = False, button: str = "left", times: int = 1) -> str:
+    """A real mouse click (trusted by the page) on the centre of a looked-at element; '' or why not.
+    *typing*: refuse a password or one-time-code box, which only the person fills in."""
+    x, y, why = _spot(pid, ref, typing)
+    return why or _click_at(pid, x, y, button, times)
+
+
+_MODIFIERS = {"alt": 1, "ctrl": 2, "control": 2, "shift": 8}
+# What the browser itself does for a shortcut; the page hears the keys either way.
+_EDITS = {"a": "selectAll", "z": "undo", "y": "redo"}
+_IN_SECRET_JS = _deep(r"""(() => {
+  let el = document.activeElement;
+  for (;;) {
+    let inner = el && el.shadowRoot && el.shadowRoot.activeElement;
+    try { if (el && el.tagName === 'IFRAME') inner = el.contentDocument.activeElement; } catch (e) { return {secret: true}; }
+    if (!inner || inner === el) break;
+    el = inner;
+  }
+  return {secret: !!el && (el.type === 'password' || /one-time-code|password/.test(el.autocomplete || ''))};
+})()""")
+
+
+def _press(pid: str, key: str, ref: str = "") -> str:
     if key in _SCROLLS:
-        return _input(pid, "Input.dispatchMouseEvent",
-                      {"type": "mouseWheel", "x": 200, "y": 200, "deltaX": 0, "deltaY": _SCROLLS[key]})
-    if key not in _KEYS:
-        return f"{key!r} isn't a key here. Use one of: {', '.join([*_KEYS, *_SCROLLS])}."
-    name, vk, text = _KEYS[key]
-    code = "Space" if key == "Space" else name
-    down: dict[str, Any] = {"type": "keyDown" if text else "rawKeyDown", "key": name, "code": code,
-                            "windowsVirtualKeyCode": vk}
+        x, y, why = _spot(pid, ref, covered=True) if ref else (200, 200, "")
+        return why or _mouse(pid, ("mouseWheel", x, y, {"deltaX": 0, "deltaY": _SCROLLS[key]}))
+    *held, last = key.split("+") if len(key) > 1 else [key]
+    modifiers = 0
+    for word in held:
+        if word.strip().lower() not in _MODIFIERS:
+            return f"{word!r} isn't a key to hold. Use Ctrl, Shift or Alt, as in Ctrl+Enter."
+        modifiers |= _MODIFIERS[word.strip().lower()]
+    last = last.strip() if len(last) > 1 else last
+    if last in _KEYS:
+        name, vk, text = _KEYS[last]
+        code = "Space" if last == "Space" else name
+    elif len(last) == 1 and last.isascii() and last.isalnum():
+        name, vk, text = last, ord(last.upper()), last
+        code = f"Key{last.upper()}" if last.isalpha() else f"Digit{last}"
+        if modifiers & 2 and last.lower() in "cxv":
+            return "Copy, cut and paste use the person's own clipboard. browser_type the text instead."
+        if not modifiers & 2 and _js(pid, _IN_SECRET_JS).get("secret") is not False:
+            return "The cursor is in a password or sign-in code box: the person types that themselves."
+    else:
+        return (f"{key!r} isn't a key here. Use one of: {', '.join([*_KEYS, *_SCROLLS])}, a letter or a digit, "
+                "with Ctrl+, Shift+ or Alt+ before it if needed.")
+    if modifiers & 3:
+        text = ""  # a shortcut types nothing
+    keys: dict[str, Any] = {"key": name, "code": code, "windowsVirtualKeyCode": vk}
+    if modifiers:
+        keys["modifiers"] = modifiers
+    down = {"type": "keyDown" if text else "rawKeyDown", **keys}
     if text:
         down["text"] = text
-    return _input(pid, "Input.dispatchKeyEvent", down) or _input(
-        pid, "Input.dispatchKeyEvent", {"type": "keyUp", "key": name, "code": code, "windowsVirtualKeyCode": vk})
+    if modifiers == 2 and last.lower() in _EDITS:
+        down["commands"] = [_EDITS[last.lower()]]
+    return _input(pid, "Input.dispatchKeyEvent", down) or _input(pid, "Input.dispatchKeyEvent", {"type": "keyUp", **keys})
 
 
 def _after(pid: str, conv_id: str, done: str, max_chars: int) -> dict[str, Any]:
@@ -1070,12 +1191,135 @@ def look_page(pane_id: str = "", conv_id: str = "", max_chars: int = 8000) -> di
     return {"ok": False, "error": why} if why else _look(pid, max_chars)
 
 
-def click_page(ref: str, pane_id: str = "", conv_id: str = "", max_chars: int = 8000) -> dict[str, Any]:
+def click_page(ref: str = "", pane_id: str = "", conv_id: str = "", max_chars: int = 8000, button: str = "left",
+               double: bool = False, x: float | None = None, y: float | None = None) -> dict[str, Any]:
+    if button not in ("left", "right", "middle"):
+        return {"ok": False, "error": f"{button!r} isn't a mouse button: left, right or middle."}
+    if bool(ref) == (x is not None and y is not None):
+        return {"ok": False, "error": "Give a ref, or x and y from the last browser_capture."}
+    pid, why = _agent_page(pane_id, conv_id)
+    if why:
+        return {"ok": False, "error": why}
+    times = 2 if double else 1
+    with _focused(pid):
+        if ref:
+            why = _click_ref(pid, ref, button=button, times=times)
+        else:
+            view = _js(pid, "({r: devicePixelRatio, w: innerWidth, h: innerHeight})")
+            px, py = float(x or 0) / (view.get("r") or 1), float(y or 0) / (view.get("r") or 1)
+            inside = 0 <= px < (view.get("w") or 0) and 0 <= py < (view.get("h") or 0)
+            why = _click_at(pid, px, py, button, times) if inside else "That spot is outside the page. browser_capture shows it."
+    return {"ok": False, "error": why} if why else _after(pid, conv_id, f"clicked {ref or f'{x:g}, {y:g}'}", max_chars)
+
+
+def hover_page(ref: str, pane_id: str = "", conv_id: str = "", max_chars: int = 8000) -> dict[str, Any]:
     pid, why = _agent_page(pane_id, conv_id)
     if not why:
-        with _focused(pid):
-            why = _click_ref(pid, ref)
-    return {"ok": False, "error": why} if why else _after(pid, conv_id, f"clicked {ref}", max_chars)
+        x, y, why = _spot(pid, ref)
+        why = why or _mouse(pid, ("mouseMoved", x - 1, y, {}), ("mouseMoved", x, y, {}))
+    return {"ok": False, "error": why} if why else _after(pid, conv_id, f"the mouse is on {ref}", max_chars)
+
+
+def drag_page(ref: str, to: str, pane_id: str = "", conv_id: str = "", max_chars: int = 8000) -> dict[str, Any]:
+    pid, why = _agent_page(pane_id, conv_id)
+    if why:
+        return {"ok": False, "error": why}
+    with _focused(pid):
+        x2, y2, why = _spot(pid, to, covered=True)
+        x1, y1, why1 = _spot(pid, ref)  # last: it scrolls its element into view
+        why = why or why1
+        if not why:
+            x2, y2, why = _still(pid, to)
+        if not why:
+            held = {"button": "left", "buttons": 1}
+            steps = [("mouseMoved", x1 + (x2 - x1) * n / 10, y1 + (y2 - y1) * n / 10, held) for n in range(1, 11)]
+            why = _mouse(pid, ("mouseMoved", x1, y1, {}), ("mousePressed", x1, y1, {**held, "clickCount": 1}), *steps,
+                         ("mouseReleased", x2, y2, {"button": "left", "clickCount": 1}))
+    return {"ok": False, "error": why} if why else _after(pid, conv_id, f"dragged {ref} to {to}", max_chars)
+
+
+_STILL_JS = _deep(r"""(() => {
+  const el = duckyOne('[data-ducky-ref="%s"]');
+  if (!el) return {ok: false};
+  const r = duckyBox(el), x = r.left + r.width / 2, y = r.top + r.height / 2;
+  return {ok: x >= 0 && y >= 0 && x < innerWidth && y < innerHeight, x, y};
+})()""")
+
+
+def _still(pid: str, ref: str) -> tuple[float, float, str]:
+    """Where *ref* is now, without scrolling to it."""
+    at = _js(pid, _STILL_JS % ref)
+    if not at.get("ok"):
+        return 0, 0, f"{ref} isn't on screen together with what you drag. Scroll until both are, then browser_look."
+    return float(at["x"]), float(at["y"]), ""
+
+
+_HAS_JS = _deep(r"""((want) => {
+  const norm = (s) => s.replace(/\s+/g, ' ').toLowerCase();
+  return {ok: true, there: norm(duckyText()).includes(norm(want).trim())};
+})(%s)""")
+
+
+def wait_page(text: str, gone: bool = False, seconds: float = 20, pane_id: str = "", conv_id: str = "",
+              max_chars: int = 8000) -> dict[str, Any]:
+    if not str(text or "").strip():
+        return {"ok": False, "error": "Give the text to wait for."}
+    end = time.monotonic() + max(0.0, min(float(seconds), 60.0))
+    while True:
+        pid, why = _agent_page(pane_id, conv_id)  # each time: the page may go to another site
+        if why:
+            return {"ok": False, "error": why}
+        there = _js(pid, _HAS_JS % json.dumps(str(text))).get("there")
+        if there is not None and there != gone:
+            return {"done": f"{text!r} is {'gone' if gone else 'there'}", **_look(pid, max_chars)}
+        if time.monotonic() > end:
+            return {**_look(pid, max_chars), "ok": False, "error": f"{text!r} {'stayed' if gone else 'never came'} in {seconds:g} s."}
+        time.sleep(0.4)
+
+
+def saved_logins() -> dict[str, Any]:
+    """The logins the person saved for their agents. Ducky's window keeps the passwords and answers none."""
+    try:
+        from backend.plugin_api import browser_overlay
+    except ImportError:  # app older than backend.plugin_api
+        from frontend.ui_web import browser_overlay
+
+    if not hasattr(browser_overlay, "saved_logins"):
+        return {"ok": False, "error": "Saved logins need a newer UEFN Ducky. Update the app."}
+    out = browser_overlay.saved_logins()
+    if out.get("ok") and not out.get("accounts"):
+        out = {**out, "next": "None yet. The person adds one in the Browser's settings, Logins for your duckies."}
+    return out
+
+
+def sign_in(login: str, pane_id: str = "", conv_id: str = "") -> dict[str, Any]:
+    """Ducky signs in with a saved login: in a window of the agents' own, or in *pane_id*."""
+    try:
+        from backend.plugin_api import browser_overlay
+    except ImportError:  # app older than backend.plugin_api
+        from frontend.ui_web import browser_overlay
+
+    listed = saved_logins()
+    if not listed.get("ok"):
+        return listed
+    want = str(login or "").strip().lower().removeprefix("www.")
+    accounts = listed.get("accounts") or []
+    hits = [a for a in accounts if a.get("id") == want] or \
+        [a for a in accounts if want and want in (str(a.get("site")).lower(), str(a.get("user")).lower())]
+    if len(hits) != 1:
+        why = f"{len(hits)} saved logins fit {login!r}: use an id." if hits else f"No saved login fits {login!r}."
+        return {"ok": False, "error": why, "accounts": accounts}
+    if pane_id:
+        pid, why = browser_overlay.pick_pane_id(pane_id, allow_fallback=False), ""
+        why = "" if pid else f"No page tab {pane_id!r}. browser_tabs lists them."
+    else:
+        pid, why = _open_tab(False, _PRIVATE_AGENT)
+    why = why or _off_error(pid)
+    if why:
+        return {"ok": False, "error": why}
+    out = browser_overlay.sign_in(pid, hits[0]["id"])
+    return {**out, "pane_id": pid, "chat_view": _card(pid),
+            "next": f"Use pane_id={pid!r} in every browser_* call for this account (browser_navigate for another page)."}
 
 
 def _js(pid: str, script: str) -> dict[str, Any]:
@@ -1259,7 +1503,7 @@ _FIND_JS = r"""((want, nth, role) => {
     return out.map(norm).filter(Boolean);
   };
   const w = norm(want), tiers = [[], [], []], seen = [];
-  for (const el of document.querySelectorAll(sel)) {
+  for (const el of duckyAll(sel)) {
     const r = el.getBoundingClientRect(), st = getComputedStyle(el);
     if (r.width < 2 || r.height < 2 || st.visibility === 'hidden' || st.display === 'none') continue;
     if (role && (el.getAttribute('role') || el.tagName.toLowerCase()) !== role) continue;
@@ -1271,10 +1515,12 @@ _FIND_JS = r"""((want, nth, role) => {
   const hits = tiers.find((t) => t.length) || [];
   const el = hits[Math.max(0, nth - 1)];
   if (!el) return {ok: true, found: false, count: hits.length, names: [...new Set(seen)].slice(0, 25)};
-  document.querySelectorAll('[data-ducky-ref="e0"]').forEach((e) => e.removeAttribute('data-ducky-ref'));
+  duckyAll('[data-ducky-ref="e0"]').forEach((e) => e.removeAttribute('data-ducky-ref'));
   el.setAttribute('data-ducky-ref', 'e0');
   return {ok: true, found: true, count: hits.length};
 })(%s, %d, %s)"""
+
+_FIND_JS = _deep(_FIND_JS)
 
 _BATCH_MAX = 80
 
@@ -1381,11 +1627,13 @@ _BOX_JS = r"""((FIND, mime, ext) => {
     return !list.length || list.some((a) => a === '*/*' || a === mime || a === ext || (a.endsWith('/*') && mime.startsWith(a.slice(0, -1))));
   };
   if (FIND) {
-    const boxes = [...document.querySelectorAll('input[type=file]')].filter((el) => !el.disabled && takes(el));
+    const boxes = [...duckyAll('input[type=file]')].filter((el) => !el.disabled && takes(el));
     s.input = boxes.find((el) => el.closest('dialog[open], [role=dialog], [aria-modal=true]')) || boxes[0] || null;
   }
   return {ok: true, found: !!s.input, takes: !!s.input && takes(s.input), accept: s.input ? s.input.accept : ''};
 })(%s, %s, %s)"""
+
+_BOX_JS = _deep(_BOX_JS)
 
 _PART_JS = r"""((part) => {
   if (!window.__duckyPick) return {ok: false};
@@ -1499,11 +1747,11 @@ def attach_page(path: str, ref: str = "", pane_id: str = "", conv_id: str = "", 
     return {"ok": False, "error": why} if why else _after(pid, conv_id, f"attached {name}", max_chars)
 
 
-def press_page(key: str, pane_id: str = "", conv_id: str = "", max_chars: int = 8000) -> dict[str, Any]:
+def press_page(key: str, pane_id: str = "", conv_id: str = "", max_chars: int = 8000, ref: str = "") -> dict[str, Any]:
     pid, why = _agent_page(pane_id, conv_id)
     if not why:
         with _focused(pid):
-            why = _press(pid, key)
+            why = _press(pid, key, ref)
     return {"ok": False, "error": why} if why else _after(pid, conv_id, f"pressed {key}", max_chars)
 
 
@@ -1695,6 +1943,11 @@ _PANE_WORK: dict[str, Any] = {
     "type_page": _site_checked(type_page),
     "press_page": _site_checked(press_page),
     "attach_page": _site_checked(attach_page),
+    "hover_page": _site_checked(hover_page),
+    "drag_page": _site_checked(drag_page),
+    "wait_page": _site_checked(wait_page),
+    "logins": saved_logins,
+    "sign_in": sign_in,
     "batch_page": _site_checked(batch_page),
 }
 
@@ -1785,9 +2038,45 @@ def register(api) -> None:
         return _dumps(_site_work("look_page", pane_id=pane_id, max_chars=max_chars))
 
     @api.tool(name="browser_click", intent=INTENT)
-    def browser_click(ref: str, pane_id: str = "") -> str:
-        """Click element *ref* from the last browser_look (a real mouse click). Returns the page after."""
-        return _dumps(_site_work("click_page", ref=ref, pane_id=pane_id))
+    def browser_click(ref: str = "", pane_id: str = "", button: str = "left", double: bool = False,
+                      x: float | None = None, y: float | None = None) -> str:
+        """Click element *ref* from the last browser_look (a real mouse click). button: left, right or
+        middle; double=true clicks twice. For what has no ref (a drawing, a frame of another site):
+        x and y, in pixels of the last browser_capture without a width. Returns the page after."""
+        return _dumps(_site_work("click_page", ref=ref, pane_id=pane_id, button=button, double=double, x=x, y=y))
+
+    @api.tool(name="browser_hover", intent=INTENT)
+    def browser_hover(ref: str, pane_id: str = "") -> str:
+        """Put the mouse on element *ref* without a click: menus and buttons that show only then.
+        Returns the page after."""
+        return _dumps(_site_work("hover_page", ref=ref, pane_id=pane_id))
+
+    @api.tool(name="browser_drag", intent=INTENT)
+    def browser_drag(ref: str, to: str, pane_id: str = "") -> str:
+        """Drag element *ref* onto element *to* (both from the last browser_look, both on screen): a
+        slider, a card, a list to sort. Returns the page after."""
+        return _dumps(_site_work("drag_page", ref=ref, to=to, pane_id=pane_id))
+
+    @api.tool(name="browser_wait", intent=INTENT)
+    def browser_wait(text: str, gone: bool = False, seconds: float = 20, pane_id: str = "") -> str:
+        """Wait until the page shows *text* (gone=true: until it doesn't), at most 60 seconds: an
+        upload, a search, an answer being written. Returns the page then."""
+        return _dumps(_site_work("wait_page", text=text, gone=gone, seconds=seconds, pane_id=pane_id))
+
+    @api.tool(name="browser_logins", intent=INTENT)
+    def browser_logins() -> str:
+        """The website logins the person saved for their duckies: id, site and user name. Passwords stay
+        in Ducky's window: no tool shows one. Never ask the person for a password in the chat; they
+        add a login in the Browser's settings."""
+        return _dumps(_pane_work("logins"))
+
+    @api.tool(name="browser_sign_in", intent=INTENT)
+    def browser_sign_in(login: str, pane_id: str = "") -> str:
+        """Sign in to a site with a login the person saved (its id, site or user name from
+        browser_logins). Ducky types it itself, in a window of the duckies' own beside the person's
+        logins; give a pane_id to use that tab instead. Takes up to a minute. Returns the pane_id to go on
+        with, or what the site asks for (a code: the person types it)."""
+        return _dumps(_pane_work("sign_in", login=login, pane_id=pane_id, conv_id=_calling_chat()))
 
     @api.tool(name="browser_type", intent=INTENT)
     def browser_type(ref: str, text: str, submit: bool = False, clear: bool = False, pane_id: str = "") -> str:
@@ -1811,10 +2100,11 @@ def register(api) -> None:
         return _dumps(_site_work("batch_page", steps=steps, pane_id=pane_id))
 
     @api.tool(name="browser_press", intent=INTENT)
-    def browser_press(key: str, pane_id: str = "") -> str:
+    def browser_press(key: str, pane_id: str = "", ref: str = "") -> str:
         """Press a key in the Browser tab: Enter, Tab, Escape, Backspace, Delete, Space, Arrow…, PageUp,
-        PageDown, Home, End; ScrollDown / ScrollUp scroll the page. Returns the page after."""
-        return _dumps(_site_work("press_page", key=key, pane_id=pane_id))
+        PageDown, Home, End, a letter or a digit, with Ctrl+, Shift+ or Alt+ before it (Ctrl+Enter).
+        ScrollDown / ScrollUp scroll the page, or the list that element *ref* is in. Returns the page after."""
+        return _dumps(_site_work("press_page", key=key, pane_id=pane_id, ref=ref))
 
     @api.tool(name="browser_attach", intent=INTENT)
     def browser_attach(path: str, ref: str = "", pane_id: str = "") -> str:

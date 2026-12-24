@@ -1,6 +1,6 @@
 /**
- * Browser settings: how website logins are kept (kept, locked with Windows Hello, or private) and
- * which sites agents may use. The settings window mounts both with shared.loginSections.
+ * Browser settings: how website logins are kept (kept, locked with Windows Hello, or private), the
+ * logins saved for the person's duckies, and which sites agents may use. The settings window mounts both with shared.loginSections.
  */
 (function () {
   "use strict";
@@ -302,13 +302,112 @@
     return { el: part, changes: function () { return {}; } };
   }
 
+  /** Where sites people post on have their login page. */
+  var LOGIN_PAGES = {
+    "x.com": "https://x.com/i/flow/login",
+    "twitter.com": "https://x.com/i/flow/login",
+    "linkedin.com": "https://www.linkedin.com/login",
+    "reddit.com": "https://www.reddit.com/login/",
+    "instagram.com": "https://www.instagram.com/accounts/login/",
+    "facebook.com": "https://www.facebook.com/login",
+    "discord.com": "https://discord.com/login",
+  };
+
+  /** The address of the login page for what the person typed, or "" when they have to give it. */
+  function loginPage(typed) {
+    var text = typed.trim();
+    var bare = text.replace(/^https?:\/\//i, "").replace(/^www\./i, "").replace(/\/+$/, "").toLowerCase();
+    if (Object.prototype.hasOwnProperty.call(LOGIN_PAGES, bare)) return LOGIN_PAGES[bare];
+    return bare.indexOf("/") > 0 ? text : "";
+  }
+
+  /** Logins agents can use and never see. The name and the password are typed into a box of
+   *  Windows' own that Ducky's window opens: neither ever reaches this page. */
+  function duckyLoginsPart(ask, say) {
+    var part = section("Logins for your duckies", "ducky-logins");
+    var rows = el("div", "browser-settings-sites");
+    var form = el("div", "browser-settings-field");
+    var site = document.createElement("input");
+    var add = el("button", "browser-settings-btn", "Add a login");
+    site.type = "text";
+    site.placeholder = "x.com, or the address of a site's login page";
+    site.setAttribute("aria-label", "Site to save a login for");
+    add.type = "button";
+    part.appendChild(el("p", "browser-settings-hint",
+      "A ducky you ask can sign in with these, in a window of its own. It never sees the password: " +
+      "Windows asks you for it, and Ducky types it on that site only."));
+    part.appendChild(rows);
+    form.appendChild(site);
+    form.appendChild(add);
+    part.appendChild(form);
+    part.appendChild(el("p", "browser-settings-hint",
+      "Kept encrypted on this PC for your Windows user. Best an account made for your duckies, not your own."));
+
+    function loginRow(text, id) {
+      var row = el("div", "browser-settings-field browser-settings-site");
+      var btn = el("button", "browser-settings-btn", "Remove");
+      btn.type = "button";
+      row.appendChild(el("span", "", text));
+      row.appendChild(btn);
+      btn.addEventListener("click", function () {
+        btn.disabled = true;
+        ask("account_remove", id).then(function (res) {
+          if (res.ok) return refresh();
+          btn.disabled = false;
+          if (res.error !== "cancelled") say("That login couldn't be removed: " + (res.error || "no answer"));
+        });
+      });
+      return row;
+    }
+
+    function draw(res) {
+      part.hidden = missing(res) || /unknown action/i.test(String(res.error)); // an app without them
+      rows.textContent = "";
+      if (part.hidden) {
+        part.dataset.ready = "1";
+        return;
+      }
+      if (res.ok === false) {
+        rows.appendChild(el("p", "browser-settings-hint", res.error || "Ducky can't list the logins right now."));
+        rows.appendChild(loginRow("Every saved login", "*"));
+      } else {
+        (res.accounts || []).forEach(function (a) { rows.appendChild(loginRow(a.site + ", " + a.user, a.id)); });
+        if (!rows.childNodes.length) rows.appendChild(el("p", "browser-settings-hint", "None yet."));
+      }
+      part.dataset.ready = "1";
+    }
+
+    function refresh() {
+      return ask("accounts").then(draw);
+    }
+
+    function save() {
+      var page = loginPage(site.value);
+      if (!page) return say("Paste the address of that site's login page, starting with https://.");
+      say("");
+      add.disabled = true;
+      ask("account_add", page).then(function (res) {
+        add.disabled = false;
+        if (!res.ok) return res.error === "cancelled" ? undefined : say(res.error || "The login wasn't saved.");
+        site.value = "";
+        say("Saved. Your duckies can sign in there now.");
+        return refresh();
+      });
+    }
+
+    add.addEventListener("click", save);
+    site.addEventListener("keydown", function (e) { if (e.key === "Enter") save(); });
+    refresh();
+    return { el: part, changes: function () { return {}; } };
+  }
+
   function loginSections(mount, say) {
     var tell = typeof say === "function" ? say : function () {};
     var logins = appMethod("browser_pane_logins");
     var list = appMethod("browser_sites_list");
     var remove = appMethod("browser_site_remove");
     var parts = [];
-    if (logins) parts.push(loginsPart(logins, tell));
+    if (logins) parts.push(loginsPart(logins, tell), duckyLoginsPart(logins, tell));
     if (list && remove) parts.push(sitesPart(list, remove, tell));
     parts.forEach(function (p) { mount.appendChild(p.el); });
     var view = {

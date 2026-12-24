@@ -68,6 +68,11 @@ const usual = {
 };
 // As in the real app: a function for every name, and one it doesn't have is refused when called.
 window.pywebview = { api: new Proxy(usual, { get: (own, name) => name in own && !(name in window.__apiAnswers) ? own[name] : async (...args) => {
+  // The logins saved for duckies share a method with the person's own: listed here by a name of theirs.
+  if (name === "browser_pane_logins" && String(args[0]).startsWith("account")) {
+    window.__api.push(["ducky_logins", ...args]);
+    return window.__apiAnswers.ducky_logins || { ok: false, error: "unknown action: '" + args[0] + "'" };
+  }
   window.__api.push([name, ...args]);
   if (!(name in window.__apiAnswers)) throw new Error("method not allowed");
   return window.__apiAnswers[name];

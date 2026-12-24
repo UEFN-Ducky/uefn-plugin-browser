@@ -38,6 +38,8 @@ You drive the **in-app browser** through the **browser** Store plugin (`browser_
 | `browser_new_tab` / `browser_switch_tab` / `browser_close_tab` | Open (returns its `pane_id`), show or close a page tab; every `browser_*` tool takes `pane_id`, default the tab on screen |
 | `browser_look` | Page text + what is clickable on screen, each with a ref (`e1`, `e2`…) |
 | `browser_click` / `browser_type` / `browser_press` | Click a ref, type into a ref (`clear`, `submit`), press a key or `ScrollDown`; each returns the page after |
+| `browser_hover` / `browser_drag` / `browser_wait` | Put the mouse on a ref; drag one ref onto another; wait for a text (or until it is `gone`) |
+| `browser_logins` / `browser_sign_in` | The logins the person saved for duckies (never a password); sign in with one |
 | `browser_attach` | Put a picture or MP4 from this chat into a post: `path`, and the photo button's `ref` |
 | `browser_capture` / `browser_read` | A picture / all text of the page; `browser_capture(width=375)` pictures the phone layout |
 | `browser_agent_sites` | Sites the person allowed; `remove="x.com"` or `"all"` takes one back |
@@ -93,11 +95,17 @@ They said no → stop, don't ask again. Never type their password or sign in for
   their yes → open the site's post box (`browser_look`, `browser_click`) → `browser_type` the text, line
   breaks included → `browser_attach` for a picture → `browser_capture` to check it → click Post →
   `browser_look` that it is there. They only asked for a draft → stop before Post.
-- Signed out (a login page)? Open it and ask the person to sign in themselves in that tab, then go on. The
+- An account of the ducky's own: `browser_logins()`, then `browser_sign_in("x.com")`. Ducky's window
+  types the password itself, in a window apart from the person's logins, and no tool can show it.
+  Go on with the `pane_id` it returns. It asks for a code → the person types it in that tab. None
+  saved → the person adds one in the Browser's settings, **Logins for your duckies**. Never ask for a
+  password in the chat, and never write one down.
+- Signed out of the person's account (a login page)? Open it and ask the person to sign in themselves in that tab, then go on. The
   Browser keeps that login after a restart. One login per site: all normal windows share it.
-- A second account (one for the ducky): where the site switches accounts itself (X does), the person adds
-  it there; look which account is on before you post. Else they sign in to it in a private window; that
-  login is gone when the window closes. Never create an account or a password for them.
+- Look which account is on before you post. Never create an account or a password for the person.
+- No ref for it (a drawing, `other_frames`): `browser_capture`, then `browser_click(x=, y=)` in that
+  picture's pixels. Shortcuts: `browser_press("Ctrl+Enter")`. A list that scrolls by itself:
+  `browser_press("ScrollDown", ref=<something in it>)`.
 - Reading and drafting on X without the Browser tab: the `x_*` tools (API) are faster when connected.
 
 ## Workflows
