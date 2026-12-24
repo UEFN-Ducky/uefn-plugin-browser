@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-INTENT = r"\b(browser|chrome|devtools|cdp)\b"
+INTENT = r"\b(browser|chrome|devtools|cdp|linkedin|twitter|tweet|x\.com|web ?site|web ?page)\b"
 VIDEO_INTENT = r"\b(browser|video|youtube|frames?|shorts?)\b"
 SANDBOX_INTENT = r"\b(browser|sandbox|localhost|dev server|web app|page)\b"
 
@@ -1097,7 +1097,8 @@ def _fill_control(pid: str, ref: str, text: str, kind: dict[str, Any]) -> tuple[
     if tag in ("button", "a") or kind_type in ("submit", "button", "reset", "image"):
         return "", f"{ref} is a button or link, not a box: browser_click it."
     if kind_type == "file":
-        return "", f"{ref} picks a file from the PC: the person does that themselves."
+        return "", (f"{ref} takes a file: browser_attach(path, ref) puts a picture or video from this chat there. "
+                    "Any other file the person picks themselves.")
     if tag == "select":
         got = _js(pid, _CHOOSE_JS % (json.dumps(ref), json.dumps(str(text))))
         if not got.get("ok"):
@@ -1144,6 +1145,32 @@ def _squash(text: str) -> str:
     return "".join(str(text).split())
 
 
+def _lines(text: str) -> str:
+    """*text* with its line breaks kept and every other space gone, to compare paragraphs."""
+    return "\n".join(filter(None, map(_squash, str(text).splitlines())))
+
+
+def _insert(pid: str, text: str, rich: bool) -> str:
+    """Type *text* into the focused box; '' or why not. A *rich* box (the post boxes of X and
+    LinkedIn) can drop a line break inside inserted text, so there each one is a Shift+Enter:
+    a plain Enter sends the text in many message boxes."""
+    if not rich or not re.search(r"[\r\n]", text):
+        return _input(pid, "Input.insertText", {"text": text})
+    enter = {"key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13, "modifiers": 8}
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        last = i == len(lines) - 1
+        if not last and re.search(r"(^|\s)[@#]\S+$", line):
+            line += " "  # closes the list of names the site shows, which Enter would pick from
+        why = _input(pid, "Input.insertText", {"text": line}) if line else ""
+        if not why and not last:
+            why = _input(pid, "Input.dispatchKeyEvent", {"type": "keyDown", "text": "\r", **enter}) \
+                or _input(pid, "Input.dispatchKeyEvent", {"type": "keyUp", **enter})
+        if why:
+            return why
+    return ""
+
+
 def _box_kind(pid: str, ref: str) -> tuple[dict[str, Any], str]:
     """What box *ref* is, if agents may type in it: (kind, '') or ({}, why not)."""
     if not _REF.match(ref or ""):
@@ -1180,10 +1207,19 @@ def _type_ref(pid: str, ref: str, text: str, submit: bool, clear: bool,
             select_all = {"key": "a", "code": "KeyA", "windowsVirtualKeyCode": 65, "modifiers": 2}
             why = _input(pid, "Input.dispatchKeyEvent", {"type": "rawKeyDown", "commands": ["selectAll"], **select_all}) \
                 or _input(pid, "Input.dispatchKeyEvent", {"type": "keyUp", **select_all})
-        why = why or _input(pid, "Input.insertText", {"text": str(text)})
+        rich = bool(kind.get("tag")) and kind["tag"] not in ("input", "textarea")
+        why = why or _insert(pid, str(text), rich)
         if not why and _squash(text) and _squash(text) not in _squash(_field(pid, ref) or ""):
             why = (f"The text didn't reach {ref}: the box doesn't show it. Ask the person to bring the "
                    "Browser tab to the front, then browser_look and try again.")
+        if not why and rich and "\n" in _lines(text):
+            for _ in range(5):  # such a box draws its text a moment later
+                if _lines(text) in _lines(_field(pid, ref) or ""):
+                    break
+                time.sleep(0.2)
+            else:
+                why = (f"The text is in {ref}, but its line breaks aren't as you gave them. browser_capture to see it, "
+                       "then type it again with clear=true. Don't post it like this.")
     if not why and submit:
         why = _press(pid, "Enter")
     return ("", why) if why else (done, "")
@@ -1307,6 +1343,160 @@ def batch_page(steps: list[Any], pane_id: str = "", conv_id: str = "", max_chars
         return {**_look(pid, max_chars), "ok": False, "steps_done": done, "failed_step": i, "error": why}
     out = _after(pid, conv_id, f"ran {len(done)} steps", max_chars)
     return {**out, "steps_done": done}
+
+
+# While an agent presses a site's "add a photo" button: the file box that button opens is noted,
+# and the PC's own file window, which would cover the person's screen, stays closed.
+_ARM_JS = r"""(() => {
+  if (window.__duckyPick) window.__duckyPick.off();
+  const P = HTMLInputElement.prototype, click = P.click, show = P.showPicker, open = window.showOpenFilePicker;
+  const s = {input: null, parts: []};
+  const isFile = (n) => n instanceof HTMLInputElement && n.type === 'file';
+  const seen = (e) => {
+    const box = e.composedPath().find(isFile);
+    if (box) { s.input = box; e.preventDefault(); }
+  };
+  P.click = function () { if (isFile(this)) s.input = this; else click.call(this); };
+  if (show) P.showPicker = function () { if (isFile(this)) s.input = this; else show.call(this); };
+  if (open) window.showOpenFilePicker = () => Promise.reject(new DOMException('Cancelled', 'AbortError'));
+  window.addEventListener('click', seen, true);
+  s.off = () => {
+    P.click = click;
+    if (show) P.showPicker = show;
+    if (open) window.showOpenFilePicker = open;
+    window.removeEventListener('click', seen, true);
+    delete window.__duckyPick;
+  };
+  window.__duckyPick = s;
+  return {ok: true};
+})()"""
+
+# The file box to use: the one the pressed button opened, or (FIND) one on the page that takes
+# this kind of file, in an open dialog first. Sites hide these boxes.
+_BOX_JS = r"""((FIND, mime, ext) => {
+  const s = window.__duckyPick;
+  if (!s) return {ok: false};
+  const takes = (el) => {
+    const list = (el.accept || '').toLowerCase().split(',').map((a) => a.trim()).filter(Boolean);
+    return !list.length || list.some((a) => a === '*/*' || a === mime || a === ext || (a.endsWith('/*') && mime.startsWith(a.slice(0, -1))));
+  };
+  if (FIND) {
+    const boxes = [...document.querySelectorAll('input[type=file]')].filter((el) => !el.disabled && takes(el));
+    s.input = boxes.find((el) => el.closest('dialog[open], [role=dialog], [aria-modal=true]')) || boxes[0] || null;
+  }
+  return {ok: true, found: !!s.input, takes: !!s.input && takes(s.input), accept: s.input ? s.input.accept : ''};
+})(%s, %s, %s)"""
+
+_PART_JS = r"""((part) => {
+  if (!window.__duckyPick) return {ok: false};
+  window.__duckyPick.parts.push(part);
+  return {ok: true};
+})(%s)"""
+
+_GIVE_JS = r"""((name, mime) => {
+  const s = window.__duckyPick;
+  if (!s || !s.input) return {ok: false};
+  const raw = atob(s.parts.join('')), bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  const give = new DataTransfer();
+  give.items.add(new File([bytes], name, {type: mime}));
+  s.input.files = give.files;
+  const got = s.input.files.length;
+  s.input.dispatchEvent(new Event('input', {bubbles: true, composed: true}));
+  s.input.dispatchEvent(new Event('change', {bubbles: true}));
+  return {ok: got === 1};
+})(%s, %s)"""
+
+_DISARM_JS = "(() => { if (window.__duckyPick) window.__duckyPick.off(); return {ok: true}; })()"
+
+_MEDIA_MAX = 20 * 1024 * 1024
+_PART = 240_000  # base64 characters per call; a multiple of 4
+
+
+def _media_type(raw: bytes) -> str:
+    """The picture or video type *raw* really is, whatever its name says; '' for anything else."""
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if raw.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if raw.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return "image/webp"
+    if raw[4:8] == b"ftyp" and raw[8:12] in (b"isom", b"iso2", b"iso4", b"iso5", b"iso6", b"mp41", b"mp42", b"avc1", b"M4V "):
+        return "video/mp4"
+    return ""
+
+
+def _chat_media(path: str, conv_id: str) -> tuple[str, str, bytes, str]:
+    """(name, type, bytes, '') of a picture or video in chat *conv_id*'s own folder, else why not.
+    Nothing else on the PC can be sent to a website from here."""
+    try:
+        from backend.plugin_api import chat_attachments_dir
+    except ImportError:
+        return "", "", b"", "This needs a newer UEFN Ducky. Update the app."
+    root = chat_attachments_dir(conv_id) if conv_id else None
+    if root is None:
+        return "", "", b"", "This chat has no folder for pictures yet."
+    root = Path(root).resolve()
+    try:
+        file = (root / str(path or "")).resolve()
+        if not file.is_relative_to(root) or not file.is_file():
+            return "", "", b"", (f"Only a picture or video in this chat can be attached: one the person sent here, or one "
+                                 f"saved in {root}.")
+        if file.stat().st_size > _MEDIA_MAX:
+            return "", "", b"", f"{file.name} is larger than {_MEDIA_MAX // 1024 // 1024} MB."
+        raw = file.read_bytes()
+    except (OSError, ValueError) as exc:
+        return "", "", b"", f"The file can't be read ({exc})."
+    mime = _media_type(raw)
+    if not mime:
+        return "", "", b"", f"{file.name} isn't a PNG, JPEG, GIF or WebP picture or an MP4 video."
+    return file.name, mime, raw, ""
+
+
+def _give_file(pid: str, ref: str, name: str, mime: str, raw: bytes) -> str:
+    """Put a file in the page's file box (the one *ref* opens, or one that takes it); '' or why not."""
+    import base64
+
+    if not _js(pid, _ARM_JS).get("ok"):
+        return "The page didn't answer."
+    try:
+        why = _click_ref(pid, ref) if ref else ""
+        if why:
+            return why
+        ask = _BOX_JS % (json.dumps(not ref), json.dumps(mime), json.dumps(Path(name).suffix.lower()))
+        box = _js(pid, ask)
+        for _ in range(12 if ref else 0):  # some sites open it a moment after the click
+            if box.get("found") or not box.get("ok"):
+                break
+            time.sleep(0.25)
+            box = _js(pid, ask)
+        if not box.get("found"):
+            return (f"{ref} didn't open a file box. browser_look: it may have opened a window with its own upload button; "
+                    "use that one's ref." if ref else
+                    "The page has no box for this kind of file yet. browser_look, then browser_attach with the ref of its "
+                    "photo or media button.")
+        if not box.get("takes"):
+            return f"The page doesn't take {mime} there. It takes: {box.get('accept')}."
+        data = base64.b64encode(raw).decode("ascii")
+        for at in range(0, len(data), _PART):
+            if not _js(pid, _PART_JS % json.dumps(data[at:at + _PART])).get("ok"):
+                return "The page changed before the file was over. browser_look, then try again."
+        return "" if _js(pid, _GIVE_JS % (json.dumps(name), json.dumps(mime))).get("ok") else "The page didn't take the file."
+    finally:
+        _js(pid, _DISARM_JS)
+
+
+def attach_page(path: str, ref: str = "", pane_id: str = "", conv_id: str = "", max_chars: int = 8000) -> dict[str, Any]:
+    pid, why = _agent_page(pane_id, conv_id)
+    if why:
+        return {"ok": False, "error": why}
+    name, mime, raw, why = _chat_media(path, conv_id)
+    if not why:
+        with _focused(pid):
+            why = _give_file(pid, ref, name, mime, raw)
+    return {"ok": False, "error": why} if why else _after(pid, conv_id, f"attached {name}", max_chars)
 
 
 def press_page(key: str, pane_id: str = "", conv_id: str = "", max_chars: int = 8000) -> dict[str, Any]:
@@ -1504,6 +1694,7 @@ _PANE_WORK: dict[str, Any] = {
     "click_page": _site_checked(click_page),
     "type_page": _site_checked(type_page),
     "press_page": _site_checked(press_page),
+    "attach_page": _site_checked(attach_page),
     "batch_page": _site_checked(batch_page),
 }
 
@@ -1624,6 +1815,15 @@ def register(api) -> None:
         """Press a key in the Browser tab: Enter, Tab, Escape, Backspace, Delete, Space, Arrow…, PageUp,
         PageDown, Home, End; ScrollDown / ScrollUp scroll the page. Returns the page after."""
         return _dumps(_site_work("press_page", key=key, pane_id=pane_id))
+
+    @api.tool(name="browser_attach", intent=INTENT)
+    def browser_attach(path: str, ref: str = "", pane_id: str = "") -> str:
+        """Put a picture (PNG, JPEG, GIF, WebP) or MP4 video from this chat into the page, for a post or a
+        message: path is a file the person sent in the chat or one saved in the chat's folder, at most
+        20 MB; no other file on the PC. ref: the site's photo or media button from the last
+        browser_look; without it, the page's own file box is found. The page gets the file at once,
+        so only on the site it is meant for. Returns the page after; browser_capture shows it."""
+        return _dumps(_site_work("attach_page", path=path, ref=ref, pane_id=pane_id))
 
     @api.tool(name="browser_tabs", intent=INTENT)
     def browser_tabs() -> str:
