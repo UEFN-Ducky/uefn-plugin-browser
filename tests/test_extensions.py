@@ -87,7 +87,7 @@ def test_the_list_shows_what_is_on_and_leads_to_the_settings() -> None:
         assert len(app.calls("browser.bounds")[-1]["holes"]) == 1  # the page stays up around it
         app.tab().click(".ext-more")
         app.tab().wait_for_function("tabById(activeTab).url === 'ducky://settings/extensions'")
-        assert app.tab().query_selector(".ext-list") is None
+        app.tab().wait_for_selector(".ext-list", state="detached")
 
 
 def test_without_extensions_it_says_where_to_get_them() -> None:

@@ -288,6 +288,7 @@
 
   var visits = [];    // not saved yet, oldest first
   var seen = {};      // pane id -> the visit it is on
+  var began = {};     // pane id -> true once it was seen loading in this window
   var cleared = 0;    // goes up when the history is cleared: a save that fails after it stays gone
 
   /** History with `now` added. A `late` title belongs to a visit already there. */
@@ -319,10 +320,13 @@
   }, function () {});
 
   /** One visit per page: when it finished loading at a new address (a page load sends six
-   *  events). Its title may come after that; one that keeps changing it is not followed. Every
-   *  Ducky window hears of every page: the main one writes it down. */
+   *  events). Its title may come after that; one that keeps changing it is not followed. The app
+   *  tells only the window a page is in: that one writes it down, and the others hear of it, for the
+   *  page may move there. One that came into a window of its own with its tab is no new visit. */
   function noteVisit(ev) {
-    if (inFocus || ev.loading || ev.private || !/^https?:\/\//i.test(ev.url || "") || ev.url.length > 4000) return;
+    if (ev.private) return;
+    if (ev.loading) began[ev.pane_id] = true;
+    if (ev.loading || !/^https?:\/\//i.test(ev.url || "") || ev.url.length > 4000) return;
     var tab = String(ev.pane_id).split("::")[0];
     if (isPrivateWindow(tab) || profileOf(tab)) return;
     if (/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:|\/|$)/i.test(ev.url) || ev.url.indexOf("/plugin-ui/") >= 0) return;
@@ -330,7 +334,11 @@
     var late = was.url === ev.url;
     var title = String(ev.title || "").slice(0, 200);
     if (late && (was.title === title || Date.now() - was.at > 10000)) return;
-    seen[ev.pane_id] = { url: ev.url, title: title, at: late ? was.at : Date.now() };
+    var came = inFocus && !began[ev.pane_id];
+    var now = {};
+    now[ev.pane_id] = seen[ev.pane_id] = { url: ev.url, title: title, at: came ? 0 : late ? was.at : Date.now() };
+    if (came) return;
+    post({ seen: now });
     visits.push({ url: ev.url, title: title, at: Date.now(), late: late });
     saveHistorySoon(2000);
   }

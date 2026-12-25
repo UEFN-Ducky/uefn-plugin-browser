@@ -201,6 +201,8 @@ setTimeout(() => {
 # The app's UI kit (/plugin-ui/_kit/ducky.js), as far as the Browser uses it: the same calls, the same
 # roles, onChange only when the person changes something.
 KIT = r""""use strict";
+// The app's colours come with it: a line without one isn't drawn.
+document.documentElement.style.setProperty("--border", "#333");
 window.DuckyKit = (() => {
   const el = (tag, role, text) => {
     const e = document.createElement(tag);
@@ -331,9 +333,16 @@ class App:
     def wait_strip(self, want: list[str], tab: str = MAIN) -> None:
         for _ in range(160):
             if self.strip(tab) == want:
-                return
+                return self._drawn(tab)
             self.page.wait_for_timeout(50)
         raise AssertionError(f"expected the page tabs {want}, got {self.strip(tab)}")
+
+    def _drawn(self, tab: str) -> None:
+        """Until it was drawn once: before that Edge drops a press, on a busy PC one start in ten."""
+        for _ in range(100):
+            if self.tab(tab).evaluate("performance.getEntriesByName('first-contentful-paint').length"):
+                return
+            self.page.wait_for_timeout(20)
 
     def go(self, url: str, tab: str = MAIN) -> None:
         """The person types an address in the page tab on screen."""

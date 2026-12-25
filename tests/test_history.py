@@ -108,8 +108,8 @@ def test_the_settings_read_and_clear_the_history_through_the_shared_door() -> No
         assert app.page.evaluate(f"{SHARED}.history.read()") == []
 
 
-def test_the_main_window_writes_down_the_visits_of_a_window_of_its_own() -> None:
-    """Both hear of every page: a visit is written once, and cleared in one it stays cleared in both."""
+def test_a_window_of_its_own_writes_down_what_is_visited_in_it() -> None:
+    """The app tells only the window a page is in. Cleared in one window, the history stays cleared in both."""
     own = f"{MAIN}~own111"
     with ducky() as app:
         pane = _start(app)
@@ -117,17 +117,36 @@ def test_the_main_window_writes_down_the_visits_of_a_window_of_its_own() -> None
         other.wait_strip(["*UEFNDUCKY"], own)
         app.page.wait_for_timeout(2500)
         app.disk.saves.clear()
-        visit = {"type": "browser_pane_state", "pane_id": f"{own}::t1", "url": "https://a.com/", "title": "A", "loading": False, "ready": True}
-        for window in (app, other):
-            window.push(visit)
-        app.wait_saved(lambda: _rows(app)[:1] == [("https://a.com/", "A")])
+        other.go("a.com", own)
+        app.wait_saved(lambda: _rows(app)[:1] == [("https://a.com", "A")])
         app.page.wait_for_timeout(2500)
         assert app.disk.saves.count("history") == 1
 
-        app.push(visit | {"pane_id": pane, "url": "https://b.com/"})  # not saved yet
+        visit = {"type": "browser_pane_state", "url": "https://b.com/", "title": "B", "loading": False, "ready": True}
+        app.push(visit | {"pane_id": pane})  # not saved yet
         other.page.evaluate(f"{SHARED}.history.clear()")
         app.page.wait_for_timeout(2500)
         assert _rows(app) == []
+
+
+def test_a_page_that_moves_to_another_window_is_no_new_visit() -> None:
+    own = f"{MAIN}~own111"
+    state = {"type": "browser_pane_state", "loading": False, "ready": True}
+    with ducky() as app:
+        _start(app)
+        other = app.another(own, focus=own)
+        other.wait_strip(["*UEFNDUCKY"], own)
+        app.page.wait_for_timeout(2500)
+        app.disk.saves.clear()
+        # Out of the main window with its page, which loads nothing.
+        other.push(state | {"pane_id": f"{MAIN}~moved1::t1", "url": "https://old.com/", "title": "Old"})
+        # A page visited there comes back to the main window.
+        other.go("a.com", own)
+        app.wait_saved(lambda: _rows(app)[:1] == [("https://a.com", "A")])
+        back = f"{own}::{other.calls('browser.open', own)[0]['tab']}"
+        app.push(state | {"pane_id": back, "url": "https://a.com", "title": "A"})
+        app.page.wait_for_timeout(2500)
+        assert app.disk.saves.count("history") == 1 and "https://old.com/" not in str(_rows(app))
 
 
 def test_history_that_cannot_be_cleared_says_why() -> None:

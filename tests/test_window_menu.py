@@ -146,11 +146,13 @@ def test_the_list_by_keyboard() -> None:
 
 def test_a_window_of_its_own_is_brought_to_the_front_never_opened_twice() -> None:
     api = {"list_focus_tab_ids": [GONE, "chat:1"], "raise_focus_window": None}
-    with ducky(saved=SAVED, tabs=(OPEN,), api=api) as app:
+    all_saved = SAVED["windows"]["windows"]
+    # Its title is saved already: a new title alone is written down only 15 s later.
+    gone = {**all_saved[GONE], "at": 3, "tabs": [{**all_saved[GONE]["tabs"][0], "title": "C"}, all_saved[GONE]["tabs"][1]]}
+    with ducky(saved={"windows": {"v": 1, "windows": {**all_saved, GONE: gone}}}, tabs=(OPEN,), api=api) as app:
         app.wait_strip(["*A", "B"], OPEN)
         other = app.another(GONE, focus=GONE)
         other.wait_strip(["*C", "D"], GONE)
-        app.wait_saved(lambda: app.saved("windows")["windows"][GONE]["tabs"][0]["title"] == "C", "its title")
         page = app.page
         _open(app)
         assert _texts(app, ".browser-win-head") == ["C2 tabs, in its own window", "A2 tabs, open"]

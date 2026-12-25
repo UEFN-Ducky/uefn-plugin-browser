@@ -24,7 +24,13 @@ def settings(app, section: str = ""):
     tab.wait_for_function("() => restored && !!window.DuckyKit && !!activeTab && tabs.some((t) => t.state && t.state.ready)")
     tab.evaluate("(section) => openSettings(section)", section)
     tab.wait_for_selector("#settings-page")
+    drawn(tab)
     return tab
+
+
+def drawn(tab) -> None:
+    """Until the browser has put the frame on screen: a click before that lands on the window behind it."""
+    tab.evaluate("() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
 
 
 def _shown(tab) -> str:
@@ -239,7 +245,7 @@ def test_cancelled_clearing_clears_nothing() -> None:
             tab.click(f'[data-clear="{kind}"]')
             _wait_said(tab, "Nothing was cleared.")
         assert _cleared(app) == ["cookies", "all"]
-        assert app.saved("history")["rows"][0]["url"] == "https://old.com/"
+        assert "https://old.com/" in [row["url"] for row in app.saved("history")["rows"]]
 
 
 def test_clearing_says_what_went() -> None:

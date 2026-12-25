@@ -123,6 +123,16 @@ def test_the_open_menu_and_its_button_follow_the_account() -> None:
         assert frame.text_content("#menu") == ""
 
 
+def test_a_press_counts_while_the_app_says_who_it_is() -> None:
+    with ducky(api=NEW_APP) as app:
+        frame = _start(app, account=SAM)
+        frame.hover("#menu")
+        app.page.mouse.down()
+        frame.evaluate("paintButtons()")
+        app.page.mouse.up()
+        frame.wait_for_selector(MENU)
+
+
 def test_rows_that_open_a_page_or_the_settings() -> None:
     settings = {"History": "history", "Extensions": "extensions", "Clear browsing data": "privacy", "Settings": ""}
     with ducky(api=NEW_APP) as app:

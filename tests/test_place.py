@@ -15,12 +15,20 @@ def _panel_visible(app, on: bool) -> None:
                        " event: {type: 'panel.visibility', visible}}, '*')", on)
 
 
+def _settled(app) -> None:
+    """The page said where it sits and every answer of the app is in: nothing more comes."""
+    app.wait_strip(["*UEFNDUCKY"])
+    app.page.wait_for_function(f"{BOUNDS}.length >= 1")
+    seen = 0
+    while (now := len(app.page.evaluate("window.__calls"))) != seen:
+        seen = now
+        app.page.wait_for_timeout(600)
+
+
 def test_a_hidden_tab_is_quiet_and_says_where_it_sits_the_moment_it_is_back() -> None:
     with ducky() as app:
         page = app.page
-        app.wait_strip(["*UEFNDUCKY"])
-        page.wait_for_function(f"{BOUNDS}.length >= 1")
-        page.wait_for_timeout(300)
+        _settled(app)
         width = app.calls("browser.bounds")[-1]["width"]
 
         _panel_visible(app, False)
@@ -124,9 +132,7 @@ def test_a_second_press_on_its_button_closes_it() -> None:
 def test_a_tab_on_screen_still_follows_its_panel() -> None:
     with ducky() as app:
         page = app.page
-        app.wait_strip(["*UEFNDUCKY"])
-        page.wait_for_function(f"{BOUNDS}.length >= 1")
-        page.wait_for_timeout(300)
+        _settled(app)
         page.evaluate("window.__calls.length = 0")
 
         # Nothing moved: nothing is sent.

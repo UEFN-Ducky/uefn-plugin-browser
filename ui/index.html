@@ -665,7 +665,9 @@ function paintButtons() {
   els.extensions.hidden = isPrivate || !features.includes("extensions");
   const a = !isPrivate && googleAccount && googleAccount.signed_in ? googleAccount : {};
   els.menu.title = a.name || a.email ? "Menu, " + (a.name || a.email) : "Menu";
-  els.menu.replaceChildren(accountPicture(16));
+  const picture = accountPicture(16);
+  // The same picture stays: one put there anew between press and release loses the click.
+  if (!picture.isEqualNode(els.menu.firstChild)) els.menu.replaceChildren(picture);
 }
 
 /* ── Our lists and bubbles grow out of their button and go back into it ── */
