@@ -107,7 +107,7 @@ They said no → stop, don't ask again. Never type their password or sign in for
   saved → the person adds one in the Browser's settings, **Logins for your duckies**. Never ask for a
   password in the chat, and never write one down.
 - Signed out of the person's account (a login page)? Open it and ask the person to sign in themselves in that tab, then go on. The
-  Browser keeps that login after a restart. One login per site and Browser profile: the windows of one profile share it, another profile (Personal, Work, …) has its own.
+  Browser keeps that login after a restart. One login per site: all Browser windows share it, only a private window has none.
 - Extensions: only the person adds or removes one, in Ducky's own box. Send them to the Browser's menu, **Extensions**; never ask for a store link to add it yourself.
 - Look which account is on before you post. Never create an account or a password for the person.
 - No ref for it (a drawing, `other_frames`): `browser_capture`, then `browser_click(x=, y=)` in that
