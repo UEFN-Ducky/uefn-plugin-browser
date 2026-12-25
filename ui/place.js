@@ -4,12 +4,23 @@
 
 let lastRectKey = "";
 
+/** Where something of ours in the panel lies at its full size, also while it grows or shrinks. */
+function boxOf(el) {
+  const app = els.app.getBoundingClientRect();
+  return {
+    x: app.x + els.app.clientLeft + el.offsetLeft,
+    y: app.y + els.app.clientTop + el.offsetTop,
+    width: el.offsetWidth,
+    height: el.offsetHeight,
+  };
+}
+
 /** The address bar's list, the site-info bubble and what showOver put there, where they are
- *  open over the page. */
+ *  open over the page. One that closes keeps its hole until it is gone. */
 function popupHoles() {
-  return [suggestOpen && els.suggest, siteInfoOpen && els.siteInfo, over && over.el]
+  return [...new Set([suggestOpen && els.suggest, siteInfoOpen && els.siteInfo, over && over.el, ...leaving.keys()])]
     .filter(Boolean)
-    .map((el) => el.getBoundingClientRect())
+    .map(boxOf)
     .filter((b) => b.width > 0 && b.height > 0)
     .map((b) => ({ x: b.x, y: b.y, width: b.width, height: b.height }));
 }
@@ -23,7 +34,7 @@ function reportBounds() {
   // address bar's list, the site-info bubble and our menus through holes (Dec 11 2026: focusing the
   // address bar blanked the whole page). An older app: hide the page while they are open, or
   // it sits on top of the suggestions and steals their clicks.
-  const visible = hostHoles || (!siteInfoOpen && !urlFocused && !over);
+  const visible = hostHoles || (!siteInfoOpen && !urlFocused && !over && !leaving.size);
   const holes = hostHoles ? popupHoles() : [];
   const key = activeTab + "," + [r.x, r.y, r.width, r.height, visible ? 1 : 0, ...holes.flatMap((h) => [h.x, h.y, h.width, h.height])]
     .map((n) => Math.round(n * 10)).join(",");
@@ -61,6 +72,45 @@ const placeWatch = new ResizeObserver(reportBounds);
 placeWatch.observe(els.content);
 window.addEventListener("resize", reportBounds);
 
+/* ── In a focus window the page reaches the window's edges ── */
+
+/** What Ducky says of the window this panel is in. An app from before `panel.window` only has the
+ *  window's address, which names a focus window. */
+let panelWindow = { focus: /[?&#]focus=/.test(document.referrer), zen: false };
+/** The app has a zen mode: it says whether it is on. */
+let hostZen = false;
+
+function paintWindow() {
+  els.app.classList.toggle("is-flush", panelWindow.focus || panelWindow.zen);
+  els.app.classList.toggle("is-zen", panelWindow.zen);
+}
+
+function setPanelWindow(w) {
+  if (typeof w.focus !== "boolean") return; // an older app's answer to a method it doesn't know
+  hostZen = typeof w.zen === "boolean";
+  panelWindow = { focus: w.focus, zen: w.zen === true };
+  paintWindow();
+  placeAgain();
+}
+
+/** Asked once at the start. An event that came meanwhile is newer than the answer. */
+function askPanelWindow() {
+  const before = panelWindow;
+  call("window.get")
+    .then((w) => { if (w && panelWindow === before) setPanelWindow(w); })
+    .catch(() => {});
+}
+
+function canZen() {
+  return hostZen && panelWindow.focus;
+}
+
+function toggleZen() {
+  return call("window.zen", { on: !panelWindow.zen });
+}
+
+paintWindow();
+
 /* ── The app hid the page and nothing puts it back ── */
 
 // Hides the app undoes itself: Ducky UI over the page, a cover, this tab off screen, another
@@ -80,7 +130,7 @@ function hiddenByMistake(state) {
  * Asking for the tab again (no url: nothing navigates) makes the app pin it now. */
 function healHiddenPage() {
   const tab = activeTab;
-  if (!tab || !panelVisible || siteInfoOpen || urlFocused || over || document.hidden || isOwn(tabById(tab))) return;
+  if (!tab || !panelVisible || siteInfoOpen || urlFocused || over || leaving.size || document.hidden || isOwn(tabById(tab))) return;
   const r = els.content.getBoundingClientRect();
   if (r.width <= 2 || r.height <= 2) return;
   call("browser.state", { tab })
@@ -119,5 +169,6 @@ window.addEventListener("message", (ev) => {
   const d = ev.data;
   const push = d && d.channel === CHANNEL && d.event;
   if (push && push.type === "panel.visibility") onPanelVisibility(push.visible !== false);
+  if (push && push.type === "panel.window") setPanelWindow(push);
 });
 watchPlace(true);

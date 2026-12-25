@@ -72,6 +72,15 @@ def test_an_app_without_holes_hides_the_page_meanwhile() -> None:
         assert app.calls("browser.bounds")[-1]["visible"] is True
 
 
+def test_a_list_that_closes_keeps_an_older_apps_page_away_until_it_is_gone() -> None:
+    with ducky(holes=False) as app:
+        _over(app)
+        app.page.evaluate("window.__calls.length = 0")
+        app.tab().evaluate("() => { hideOver(); reportBounds(); }")
+        app.page.wait_for_timeout(400)
+        assert [b["visible"] for b in app.calls("browser.bounds")] == [False, True]
+
+
 def test_it_goes_with_escape_a_press_outside_another_one_and_another_tab() -> None:
     with ducky() as app:
         _over(app, "a")
@@ -106,7 +115,8 @@ def test_a_second_press_on_its_button_closes_it() -> None:
         tab.click("#menu")
         assert tab.is_visible("#m")
         tab.click("#menu")
-        assert tab.query_selector("#m") is None and tab.evaluate("window.__closed") == ["m"]
+        assert tab.evaluate("window.__closed") == ["m"]  # told at once, seen a moment longer
+        tab.wait_for_selector("#m", state="detached")
         tab.click("#menu")
         assert tab.is_visible("#m")
 

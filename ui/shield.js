@@ -1,19 +1,6 @@
 "use strict";
 
-/* ── The shield button: the ad and tracker blocker, on or off per site ── */
-
-(() => {
-  const style = document.createElement("style");
-  style.textContent = `
-#shield { position: relative; color: #4ade80; }
-#shield.off { color: inherit; opacity: 0.55; }
-#toolbar #shield[hidden] { display: none; }
-#shield-count { position: absolute; top: 0; right: -2px; min-width: 14px; padding: 0 3px; border-radius: 7px;
-  background: #166534; color: #fff; font-size: 9px; line-height: 14px; text-align: center; pointer-events: none; }
-#shield-count:empty, #shield.off #shield-count { display: none; }
-`;
-  document.head.appendChild(style);
-})();
+/* ── The ad and tracker blocker, on or off per site: its switch is in the menu (ui/menu.js) ── */
 
 /** The app's answer to a new list comes once its rules are in; a page reloaded before that
  *  loads with the old ones. A slow app still gets its reload. */
@@ -21,6 +8,8 @@ const SHIELD_WAIT_MS = 2000;
 /** The sites the blocker is off for, as ui/boot.js saved them. */
 let shieldOff = [];
 let shieldBusy = false;
+/** What the page on screen last said of the blocker. */
+let shieldState = {};
 
 /** The site of the page on screen, as the shield list keeps it (no `www.`), or "". */
 function shieldSite() {
@@ -32,39 +21,26 @@ function shieldSite() {
   }
 }
 
-/** `state.shield`: `on` and `off` are the app's built-in rules, which say nothing of how many
- *  requests they stopped; `basic` is the older blocker, which counts. */
+/** A new state of the page on screen: an open menu shows it at once. */
 function paintShield(state) {
-  const s = state || {};
-  if (typeof s.shield !== "string") return paintCountedShield(s.blocked);
-  const site = shieldSite();
-  // The list, not the state: it changes the moment the button is clicked, the state on reload.
-  const off = site ? shieldOff.includes(site) : s.shield === "off";
-  const basic = s.shield === "basic";
-  const blocked = basic && typeof s.blocked === "number" ? s.blocked : 0;
-  els.shield.hidden = false;
-  els.shield.classList.toggle("off", off);
-  els.shield.disabled = !site;
-  els.shieldCount.textContent = blocked > 0 ? String(blocked > 99 ? "99+" : blocked) : "";
-  const said = !site ? "Ad and tracker blocking"
-    : off ? `Allowed on ${site}. Click to block them again.`
-    : basic ? `${blocked > 0 ? blocked : "No"} ads and trackers blocked on this page. Click if this site doesn't work right.`
-    : "Ads and trackers are blocked here. Click if this site doesn't work right.";
-  els.shield.title = basic && site ? "Basic blocking. " + said : said;
+  shieldState = state || {};
+  window.dispatchEvent(new CustomEvent("ducky-shield"));
 }
 
-/** An app from before `state.shield`: the count is all it says. */
-function paintCountedShield(blocked) {
+/** For the menu's switch: { site, on, count, basic }, or null in an app without the blocker.
+ *  `state.shield` `on` and `off` are the app's built-in rules, which say nothing of how many
+ *  requests they stopped; `basic` is the older blocker, which counts. An app from before
+ *  `state.shield` only sends the count. */
+function shieldInfo() {
+  const { shield, blocked } = shieldState;
+  const says = typeof shield === "string";
+  if (!says && typeof blocked !== "number") return null;
   const site = shieldSite();
-  const off = !!site && shieldOff.includes(site);
-  // An app without the blocker sends no count: no button that does nothing.
-  els.shield.hidden = typeof blocked !== "number";
-  els.shield.classList.toggle("off", off);
-  els.shield.disabled = !site;
-  els.shieldCount.textContent = blocked > 0 ? String(blocked > 99 ? "99+" : blocked) : "";
-  els.shield.title = !site ? "Ad and tracker blocking"
-    : off ? `Ads and trackers allowed on ${site}. Click to block them again.`
-    : `${blocked > 0 ? blocked : "No"} ads and trackers blocked on this page. Click if ${site} doesn't work right.`;
+  // The list, not the state: it changes the moment the switch is pressed, the state on reload.
+  const on = site ? !shieldOff.includes(site) : shield !== "off";
+  const basic = shield === "basic";
+  const counts = (basic || !says) && typeof blocked === "number";
+  return { site, on, count: on && counts ? blocked : 0, basic };
 }
 
 /** Tell the launcher which sites the blocker is off for. */
@@ -78,15 +54,15 @@ function setShield(off) {
   if (t && t.state) paintShield(t.state);
 }
 
-els.shield.addEventListener("click", async () => {
+/** Turn the blocker off for the site on screen, or on again, and load the page anew. */
+async function toggleShield() {
   const site = shieldSite();
   const tab = activeTab;
   if (!site || shieldBusy) return;
   shieldBusy = true;
   const off = !shieldOff.includes(site);
   shieldOff = off ? [...shieldOff, site] : shieldOff.filter((h) => h !== site);
-  const t = tabById(tab);
-  paintShield(Object.assign({}, t && t.state, { blocked: 0 }));
+  paintShield(typeof shieldState.blocked === "number" ? { ...shieldState, blocked: 0 } : shieldState);
   try {
     // The whole saved list comes back, with what other Browser windows turned off.
     const saved = await askBoot("shield", { site, off });
@@ -97,4 +73,4 @@ els.shield.addEventListener("click", async () => {
   await Promise.race([sendShield(), new Promise((done) => setTimeout(done, SHIELD_WAIT_MS))]);
   shieldBusy = false;
   call("browser.command", { tab, command: "reload" }).catch(() => {});
-});
+}

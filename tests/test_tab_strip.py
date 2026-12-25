@@ -38,69 +38,49 @@ def test_a_reopened_window_brings_back_its_tabs_and_loads_only_the_one_shown() -
         app.wait_saved(lambda: not window()["tabs"])
 
 
-def test_the_shield_shows_blocked_count_and_turns_blocking_off_per_site() -> None:
+def test_the_sites_the_blocker_is_off_for_reach_the_app_before_a_page_opens() -> None:
     with ducky(saved={"shield": {"v": 1, "off": ["news.com"]}}) as app:
         app.wait_strip(["*UEFNDUCKY"])
-        tab = app.tab()
         calls = [(c["method"], c["params"]) for c in app.page.evaluate("window.__calls")]
         # The saved sites reach the launcher before the first page opens.
         first = next(i for i, (method, p) in enumerate(calls) if p.get("command") == "shield")
         assert calls[first][1]["off"] == ["news.com"]
         assert first < next(i for i, (method, _) in enumerate(calls) if method == "browser.open")
-        pane = f"{MAIN}::{app.calls('browser.open')[0]['tab']}"
-
-        def state(url: str, blocked: int | None) -> None:
-            app.push({"type": "browser_pane_state", "pane_id": pane, "url": url, "ready": True, "blocked": blocked})
-
-        # An app without the blocker sends no count: the button stays hidden.
-        state("https://www.news.com/", None)
-        shown = "getComputedStyle(document.getElementById('shield')).display !== 'none'"
-        tab.wait_for_function(f"!({shown})")
-        state("https://www.news.com/story", 3)
-        tab.wait_for_function(shown)
-        tab.wait_for_function("document.getElementById('shield').classList.contains('off')")
-        state("https://shop.com/", 5)
-        tab.wait_for_function("!document.getElementById('shield').classList.contains('off')"
-                              " && document.getElementById('shield-count').textContent === '5'")
-
-        tab.click("#shield")
-        app.wait_saved(lambda: app.saved("shield")["off"] == ["news.com", "shop.com"])
-        app.page.wait_for_function("window.__calls.some(c => c.params.command === 'reload')")
-        assert [p["off"] for p in app.calls("browser.command") if p["command"] == "shield"][-1] == ["news.com", "shop.com"]
-
-        app.restart()  # still off for them
-        app.page.wait_for_function("window.__calls.some(c => c.params.command === 'shield' && c.params.off.length === 2)")
 
 
-BUTTONS = """() => { const m = document.getElementById('menu');
-    return { gear: !!document.getElementById('settings'), dots: !!m.querySelector('svg'), text: m.textContent,
-             color: m.style.background, size: m.offsetWidth,
-             puzzle: getComputedStyle(document.getElementById('extensions')).display !== 'none',
-             last: m.parentElement.lastElementChild === m }; }"""
-WORK = {"id": "abcdef", "name": "work", "color": "rgb(40, 80, 160)"}
-NEW_APP = {"profile": WORK, "profiles": [WORK], "features": ["profiles", "extensions"]}
+# Left to right, without what is hidden. The button of running downloads comes and goes.
+BUTTONS = """() => [...document.querySelectorAll('#toolbar button, #toolbar input')]
+    .filter(e => getComputedStyle(e).display !== 'none' && e.id !== 'downloads').map(e => e.id)"""
+ALWAYS = ["back", "forward", "reload", "sec", "url", "agents"]
 
 
-def test_the_menu_button_shows_dots_on_todays_app_and_the_profile_on_a_new_one() -> None:
+def test_the_toolbar_is_short_and_the_puzzle_piece_is_there_when_the_app_has_extensions() -> None:
     with ducky() as app:
         app.wait_strip(["*UEFNDUCKY"])
         tab = app.tab()
-        now = tab.evaluate(BUTTONS)
-        assert now["dots"] and not now["puzzle"] and not now["gear"] and now["last"] and now["color"] == ""
-
-        tab.evaluate("d => takeProfiles(d)", NEW_APP)
-        now = tab.evaluate(BUTTONS)
-        assert now["text"] == "W" and not now["dots"] and now["puzzle"]
-        assert now["color"] == WORK["color"] and now["size"] == 22
+        assert tab.evaluate(BUTTONS) == [*ALWAYS, "menu"]
+        assert tab.query_selector("#home, #shield, #agents-window") is None
+        tab.evaluate("d => takeProfiles(d)", {"features": ["extensions"]})
+        assert tab.evaluate(BUTTONS) == [*ALWAYS, "extensions", "menu"]
 
 
-def test_a_private_window_shows_neither_profile_nor_extensions() -> None:
+def test_a_private_window_shows_no_extensions() -> None:
     private = f"{MAIN}~private1"
     with ducky(tabs=(private,)) as app:
         app.wait_strip(["*UEFNDUCKY"], private)
-        app.tab(private).evaluate("d => takeProfiles(d)", NEW_APP)
-        now = app.tab(private).evaluate(BUTTONS)
-        assert now["dots"] and not now["puzzle"]
+        app.tab(private).evaluate("d => takeProfiles(d)", {"features": ["extensions"]})
+        assert app.tab(private).evaluate(BUTTONS) == [*ALWAYS, "menu"]
+
+
+def test_leaving_the_address_bar_keeps_the_keyboard_on_the_button_pressed_next() -> None:
+    with ducky() as app:
+        app.wait_strip(["*UEFNDUCKY"])
+        tab = app.tab()
+        tab.click("#url")
+        tab.fill("#url", "half an addr")
+        tab.focus("#newtab")
+        app.page.wait_for_timeout(300)  # past the moment the page comes back
+        assert tab.evaluate("[document.activeElement.id, urlFocused, els.url.value === currentUrl]") == ["newtab", False, True]
 
 
 def test_an_extensions_window_never_becomes_a_tab() -> None:

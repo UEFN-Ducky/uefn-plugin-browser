@@ -3,27 +3,27 @@
 <head>
 <meta charset="utf-8" />
 <title>Browser</title>
+<script src="../../_kit/ducky.js"></script>
 <style>
+  /* The kit sets the app's Appearance variables on this element: these are our names for some. */
   :root {
-    --bg: #101012;
-    --toolbar-bg: #161619;
-    --border: rgba(255, 255, 255, 0.08);
-    --text: #d8d8dc;
-    --text-dim: #9a9aa2;
-    --accent: #f5c451;
-    --input-bg: rgba(255, 255, 255, 0.05);
-    --secure: #6dcea0;
-    --insecure: #ffb4b4;
+    --toolbar-bg: var(--panel-header);
+    --text-dim: var(--fg-dim);
+    --secure: var(--green);
+    --insecure: var(--red);
   }
   * { box-sizing: border-box; }
+  /* The kit's plain button is taller and centres its text: ours are bars, rows and icons. */
+  button { display: inline-block; min-height: 0; gap: normal; align-items: normal; justify-content: normal; }
+  button[hidden] { display: none; }
   html, body {
     margin: 0;
     width: 100%;
     height: 100%;
     /* The panel host paints white under a transparent page: match Ducky's shell instead. */
-    background: #0a0a0a;
+    background: var(--bg);
     color: var(--text);
-    font: 12px/1.4 "Segoe UI", system-ui, sans-serif;
+    font: 12px/1.4 var(--font-ui, "Segoe UI"), system-ui, sans-serif;
     overflow: hidden;
   }
   /* Floating card like the chat panel: small gap from the shell, rounded top corners. */
@@ -39,6 +39,9 @@
     padding-bottom: 8px;
     overflow: hidden;
   }
+  /* A focus window is the Browser's own: no gap, frame or corners around it. */
+  #app.is-flush { inset: 0; padding-bottom: 0; border: none; border-radius: 0; }
+  #app.is-zen #toolbar { border-bottom: none; }
   #tabstrip {
     display: flex;
     align-items: flex-end;
@@ -65,7 +68,7 @@
     cursor: pointer;
     user-select: none;
   }
-  .ptab:hover { background: rgba(255, 255, 255, 0.04); color: var(--text); }
+  .ptab:hover { background: var(--tab-hover); color: var(--text); }
   .ptab.is-active { background: var(--toolbar-bg); color: var(--text); }
   .ptab-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .ptab.is-loading .ptab-title { opacity: 0.7; }
@@ -82,7 +85,7 @@
     line-height: 1;
     padding: 0;
   }
-  .ptab-close:hover { background: rgba(255, 255, 255, 0.1); }
+  .ptab-close:hover { background: var(--btn-hover); }
   #newtab {
     flex: 0 0 auto;
     width: 26px;
@@ -95,7 +98,7 @@
     font-size: 16px;
     cursor: pointer;
   }
-  #newtab:hover { background: rgba(255, 255, 255, 0.07); color: var(--text); }
+  #newtab:hover { background: var(--tab-hover); color: var(--text); }
   /* The page as a picture while Ducky's own UI covers the live (native) page. */
   #snap { position: absolute; inset: 0; width: 100%; height: 100%; display: none; pointer-events: none; }
   #snap.is-on { display: block; }
@@ -124,7 +127,8 @@
     flex: 0 0 auto;
     padding: 0;
   }
-  #toolbar button:hover:not(:disabled) { background: rgba(255, 255, 255, 0.07); color: var(--text); }
+  #toolbar button:hover:not(:disabled), #toolbar button[aria-expanded="true"] { background: var(--tab-hover); color: var(--text); }
+  #toolbar button:active:not(:disabled) { background: var(--btn-pressed); }
   #toolbar button:disabled { opacity: 0.32; cursor: default; }
   #url-wrap {
     position: relative;
@@ -137,9 +141,9 @@
     border: 1px solid var(--border);
     background: var(--input-bg);
   }
-  #url-wrap:focus-within { border-color: rgba(245, 196, 81, 0.45); }
-  #url-wrap.is-secure { border-color: rgba(109, 206, 160, 0.35); }
-  #url-wrap.is-insecure { border-color: rgba(255, 180, 180, 0.4); }
+  #url-wrap.is-secure { border-color: color-mix(in srgb, var(--secure) 35%, transparent); }
+  #url-wrap.is-insecure { border-color: color-mix(in srgb, var(--insecure) 40%, transparent); }
+  #url-wrap:focus-within { border-color: var(--border-focus); }
   #sec {
     display: inline-flex;
     align-items: center;
@@ -158,6 +162,7 @@
   #url {
     flex: 1 1 auto;
     min-width: 0;
+    min-height: 0;
     height: 100%;
     padding: 0 10px 0 0;
     border: none;
@@ -176,13 +181,13 @@
     width: 280px;
     max-height: 240px;
     overflow: auto;
-    background: #1a1a1e;
+    background: var(--dropdown-bg);
     border: 1px solid var(--border);
-    border-radius: 8px;
-    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+    border-radius: var(--radius-sm);
+    box-shadow: var(--shadow-dropdown);
     z-index: 300;
   }
-  #suggest.is-open { display: block; }
+  #suggest.is-open, #suggest.is-closing { display: block; }
   .suggest-item {
     display: flex;
     flex-direction: column;
@@ -198,8 +203,9 @@
   }
   .suggest-item:hover,
   .suggest-item.is-active {
-    background: rgba(245, 196, 81, 0.12);
+    background: var(--tab-hover);
   }
+  .suggest-item:active { background: var(--btn-pressed); }
   .suggest-title {
     font-size: 12px;
     font-weight: 600;
@@ -252,9 +258,9 @@
     line-height: 1.5;
   }
   #notice.failed {
-    color: #ffb4b4;
-    background: rgba(255, 72, 72, 0.1);
-    border: 1px solid rgba(255, 100, 100, 0.35);
+    color: var(--insecure);
+    background: var(--red-dim);
+    border: 1px solid color-mix(in srgb, var(--insecure) 35%, transparent);
     border-radius: 8px;
     margin: 12px;
     font-weight: 500;
@@ -275,14 +281,14 @@
     z-index: 200;
     max-height: min(420px, calc(100% - 48px));
     overflow: auto;
-    background: #2b2b2f;
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    border-radius: 8px;
-    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+    background: var(--dropdown-bg);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    box-shadow: var(--shadow-dropdown);
     color: var(--text);
     font-size: 12px;
   }
-  #site-info.is-open { display: block; }
+  #site-info.is-open, #site-info.is-closing { display: block; }
   .si-head {
     display: flex;
     align-items: flex-start;
@@ -305,7 +311,7 @@
     line-height: 1;
     padding: 0 2px;
   }
-  .si-section { padding: 8px 12px; border-top: 1px solid rgba(255,255,255,0.08); }
+  .si-section { padding: 8px 12px; border-top: 1px solid var(--border); }
   .si-section h3 {
     margin: 0 0 6px;
     font-size: 10px;
@@ -339,17 +345,18 @@
     word-break: break-all;
     font-family: ui-monospace, Consolas, monospace;
   }
-  .si-actions { display: flex; gap: 8px; padding: 8px 12px 12px; border-top: 1px solid rgba(255,255,255,0.08); }
+  .si-actions { display: flex; gap: 8px; padding: 8px 12px 12px; border-top: 1px solid var(--border); }
   .si-btn {
     padding: 5px 10px;
     border-radius: 6px;
     border: 1px solid var(--border);
-    background: rgba(255,255,255,0.04);
+    background: var(--btn-bg);
     color: inherit;
     font-size: 12px;
     cursor: pointer;
   }
-  .si-btn:hover { background: rgba(255,255,255,0.08); }
+  .si-btn:hover { background: var(--btn-hover); }
+  .si-btn:active { background: var(--btn-pressed); }
   #savenote {
     align-self: center;
     margin-left: 8px;
@@ -361,14 +368,14 @@
     color: var(--insecure);
   }
   /* A private window looks a little different, so it is never taken for the normal one. */
-  #app.is-private { --toolbar-bg: #1f1a2b; }
+  #app.is-private { --toolbar-bg: color-mix(in srgb, var(--purple) 14%, var(--panel-header)); }
   #private-label {
     flex: 0 0 auto;
     margin-right: 4px;
     padding: 2px 8px;
     border-radius: 10px;
-    background: rgba(167, 139, 250, 0.18);
-    color: #c4b5fd;
+    background: var(--purple-dim);
+    color: var(--purple);
     font-size: 11px;
     font-weight: 600;
     cursor: default;
@@ -376,14 +383,7 @@
   #private-label.small { padding: 1px 6px; font-size: 9px; font-weight: 500; }
   #private-label[hidden] { display: none; }
   #toolbar #extensions[hidden] { display: none; }
-  #toolbar #menu.is-profile {
-    width: 22px;
-    height: 22px;
-    margin: 0 2px 0 3px;
-    border-radius: 50%;
-    font: 600 11px/1 "Segoe UI", system-ui, sans-serif;
-  }
-  #toolbar #menu.is-profile:hover { filter: brightness(1.15); }
+  #menu img { width: 20px; height: 20px; border-radius: 50%; object-fit: cover; }
   /* Something of ours over the page (showOver). Its own style may say otherwise. */
   :where(.over-page) {
     position: absolute;
@@ -393,6 +393,21 @@
     max-width: calc(100% - 16px);
     max-height: calc(100% - var(--over-top, 70px) - 8px);
     overflow: auto;
+  }
+  /* As Ducky's own menus: out of the button that opened it (transform-origin, popFrom) and back. */
+  @keyframes menu-pop-in {
+    from { opacity: 0; transform: scale(0.35); }
+    60% { opacity: 1; }
+    to { opacity: 1; transform: scale(1); }
+  }
+  @keyframes menu-pop-out {
+    from { opacity: 1; transform: scale(1); }
+    to { opacity: 0; transform: scale(0.35); }
+  }
+  .menu-pop { animation: menu-pop-in 0.2s cubic-bezier(0.2, 0.9, 0.3, 1.12) both; }
+  .menu-pop.is-closing { animation: menu-pop-out 0.15s cubic-bezier(0.5, 0, 0.9, 0.5) both; pointer-events: none; }
+  @media (prefers-reduced-motion: reduce) {
+    .menu-pop, .menu-pop.is-closing { animation: none; }
   }
   .si-refused { margin: 0; font-size: 11px; line-height: 1.4; color: var(--insecure); }
 </style>
@@ -404,10 +419,6 @@
     <div id="tabs" role="tablist" aria-label="Browser tabs"></div>
     <button type="button" id="newtab" title="New tab (Ctrl+T)" aria-label="New tab">+</button>
     <span id="savenote" role="status"></span>
-    <button type="button" id="agents-window" disabled>
-      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="4" y="9" width="16" height="11" rx="2"/><path d="M12 9V4M9 14v1M15 14v1"/><path class="slash" d="M3 3l18 18"/></svg>
-      <span class="label">Agents on</span>
-    </button>
   </div>
   <div id="toolbar">
     <span id="private-label" hidden>Private</span>
@@ -437,15 +448,8 @@
       </button>
       <input id="url" type="text" spellcheck="false" autocomplete="off" placeholder="Search or enter address" aria-label="Address bar" aria-autocomplete="list" aria-controls="suggest" />
     </div>
-    <button id="shield" hidden title="Ads and trackers blocked" aria-label="Ad and tracker blocking for this site">
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z"/></svg>
-      <span id="shield-count"></span>
-    </button>
     <button id="agents" disabled aria-label="Agents may use this tab">
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="4" y="9" width="16" height="11" rx="2"/><path d="M12 9V4M9 14v1M15 14v1"/><path class="slash" d="M3 3l18 18"/></svg>
-    </button>
-    <button id="home" title="Home" aria-label="Home">
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/></svg>
     </button>
     <button id="extensions" hidden title="Extensions" aria-label="Extensions">
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M4 8h4.6a2.5 2.5 0 1 1 4.8 0H18v4.6a2.5 2.5 0 1 1 0 4.8V21H4v-4.1a2.4 2.4 0 1 0 0-4.8z"/></svg>
@@ -509,6 +513,7 @@ function onMessage(ev) {
   else if (push.type === "browser_pane_close_window") onCloseWindow(push);
   else if (push.type === "browser_pane_download") noteDownload(push);
   else if (push.type === "browser_tab_command") onTabCommand(push);
+  else if (push.type === "browser_account") refreshAccount();
   else if (push.type === "browser_pane_snapshot") showSnapshot(isOwn(tabById(activeTab)) ? "" : push.data || "");
 }
 
@@ -631,7 +636,10 @@ let profile = { id: "", name: "", color: "" };
 let profiles = [];
 /** What this app can do: "profiles", "extensions", "private" (windows whose logins it keeps apart). */
 let features = [];
-const DOTS = '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg>';
+/** The person's Google account as the app reads it: { signed_in, name, email, picture }. null: not
+ *  known, or an app that can't tell. */
+let googleAccount = null;
+let accountAsking = false;
 
 function takeProfiles(d) {
   if (Array.isArray(d.features)) features = d.features;
@@ -640,27 +648,84 @@ function takeProfiles(d) {
   else profile = profiles.find((p) => p.id === profile.id) || profile;
   paintButtons();
   window.dispatchEvent(new CustomEvent("ducky-profiles"));
+  refreshAccount();
 }
 
-/** Dark letters on a light colour, white ones on a dark one. */
-function inkOn(color) {
-  const hex = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(color || "");
-  if (!hex) return "#fff";
-  const [r, g, b] = hex.slice(1).map((x) => parseInt(x, 16));
-  return r * 0.299 + g * 0.587 + b * 0.114 > 150 ? "#16161a" : "#fff";
+/** Ask the app who is signed in to Google. A private window has none of the person's logins. */
+async function refreshAccount() {
+  if (isPrivate || accountAsking) return;
+  accountAsking = true;
+  let now = googleAccount; // not answered: what is known stays
+  try {
+    const res = await askApp("browser_pane_logins", ["google"]);
+    now = res && res.ok !== false && typeof res.signed_in === "boolean" ? res : null;
+  } catch (_) { /* asked again with the next opened menu */ }
+  accountAsking = false;
+  if (JSON.stringify(now) === JSON.stringify(googleAccount)) return;
+  googleAccount = now;
+  paintButtons();
+  window.dispatchEvent(new CustomEvent("ducky-account"));
+}
+
+/** The account's picture, only as the app hands it on (never fetched from the web here), else a person. */
+function accountPicture(size) {
+  const a = !isPrivate && googleAccount && googleAccount.signed_in ? googleAccount : {};
+  if (!/^data:image\//i.test(a.picture || "")) return lineIcon("person", size);
+  const img = document.createElement("img");
+  img.alt = "";
+  img.src = a.picture;
+  return img;
 }
 
 /** The puzzle piece and the menu's button at the right end of the toolbar. */
 function paintButtons() {
   els.extensions.hidden = isPrivate || !features.includes("extensions");
-  const name = String(profile.name || "").trim();
-  const named = !isPrivate && features.includes("profiles") && !!name;
-  els.menu.classList.toggle("is-profile", named);
-  els.menu.style.background = named ? profile.color || "#5b5b66" : "";
-  els.menu.style.color = named ? inkOn(profile.color || "#5b5b66") : "";
-  els.menu.title = named ? "Menu, profile " + name : "Menu";
-  if (named) els.menu.textContent = [...name][0].toUpperCase();
-  else els.menu.innerHTML = DOTS;
+  const a = !isPrivate && googleAccount && googleAccount.signed_in ? googleAccount : {};
+  els.menu.title = a.name || a.email ? "Menu, " + (a.name || a.email) : "Menu";
+  els.menu.replaceChildren(accountPicture(16));
+}
+
+/* ── Our lists and bubbles grow out of their button and go back into it ── */
+
+const POP_OUT_MS = 150;
+const calmMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+/** What is closing now, still to be seen: element -> { done, timer }. */
+const leaving = new Map();
+
+/** Open `el`, which is in its place already, out of `button`. One that was closing turns round. */
+function popIn(el, button) {
+  const gone = leaving.get(el);
+  if (gone) clearTimeout(gone.timer);
+  leaving.delete(el);
+  el.inert = false;
+  el.classList.remove("is-closing");
+  el.classList.add("menu-pop");
+  popFrom(el, button);
+}
+
+/** The point it grows out of: the middle of its button. Said again when it is placed anew. */
+function popFrom(el, button) {
+  const box = boxOf(el);
+  const b = button.getBoundingClientRect();
+  el.style.transformOrigin = `${b.x + b.width / 2 - box.x}px ${b.y + b.height / 2 - box.y}px`;
+}
+
+/** Close `el`: nothing in it can be pressed any more, and `done` takes it away at the end. */
+function popOut(el, done) {
+  if (calmMotion.matches) return done();
+  el.inert = true;
+  el.classList.add("is-closing");
+  leaving.set(el, { done, timer: setTimeout(popEnd, POP_OUT_MS, el) });
+}
+
+function popEnd(el) {
+  const gone = leaving.get(el);
+  if (!gone) return;
+  clearTimeout(gone.timer);
+  leaving.delete(el);
+  el.classList.remove("is-closing");
+  gone.done();
+  placeAgain();
 }
 
 /* ── Something of ours over the page: the menu, the extensions' list and windows ── */
@@ -675,12 +740,15 @@ function showOver(el, closed) {
   hideOver();
   closeSuggest();
   closeSiteInfo();
+  for (const gone of [...leaving.keys()]) popEnd(gone); // one at a time
   over = { el, closed, opener: overPressed };
   const top = els.toolbar.getBoundingClientRect().bottom - els.app.getBoundingClientRect().top + 4;
   els.app.style.setProperty("--over-top", top + "px");
   el.classList.add("over-page");
   el.hidden = false;
   els.app.append(el);
+  // An extension's page is a native one: it can't grow with its frame.
+  if (!el.dataset.pane) popIn(el, over.opener || els.menu);
   placeWatch.observe(el);
   placeAgain();
 }
@@ -689,8 +757,12 @@ function hideOver() {
   if (!over) return;
   const { el, closed } = over;
   over = null;
-  placeWatch.unobserve(el);
-  el.remove();
+  const remove = () => {
+    placeWatch.unobserve(el);
+    el.remove();
+  };
+  if (el.dataset.pane) remove();
+  else popOut(el, remove);
   placeAgain();
   if (closed) closed();
 }
@@ -709,7 +781,7 @@ document.addEventListener("click", (e) => {
     e.stopImmediatePropagation();
     return;
   }
-  overPressed = e.target.closest("#menu, #extensions") || (over && over.el.contains(e.target) ? over.opener : null);
+  overPressed = e.target.closest("#menu, #extensions, #toolbar [aria-haspopup]") || (over && over.el.contains(e.target) ? over.opener : null);
 }, true);
 // A press in the native page never reaches this one: it only takes the focus. An extension's
 // window (data-pane) takes it too, and the app says itself when that one closes.
@@ -1000,8 +1072,6 @@ const els = {
   reload: document.getElementById("reload"),
   reloadIcon: document.getElementById("reload-icon"),
   stopIcon: document.getElementById("stop-icon"),
-  shield: document.getElementById("shield"),
-  shieldCount: document.getElementById("shield-count"),
   urlWrap: document.getElementById("url-wrap"),
   url: document.getElementById("url"),
   sec: document.getElementById("sec"),
@@ -1010,7 +1080,6 @@ const els = {
   secNeutral: document.getElementById("sec-neutral"),
   suggest: document.getElementById("suggest"),
   siteInfo: document.getElementById("site-info"),
-  home: document.getElementById("home"),
   extensions: document.getElementById("extensions"),
   menu: document.getElementById("menu"),
   toolbar: document.getElementById("toolbar"),
@@ -1072,8 +1141,19 @@ function closeSiteInfo() {
   if (!siteInfoOpen) return;
   siteInfoOpen = false;
   els.siteInfo.classList.remove("is-open");
-  els.siteInfo.innerHTML = "";
-  setUiCover(false);
+  popOut(els.siteInfo, () => {
+    els.siteInfo.innerHTML = "";
+    setUiCover(false);
+  });
+}
+
+/** The bubble is filled: show it under the padlock. */
+function showSiteInfo() {
+  placeSiteInfo();
+  siteInfoOpen = true;
+  els.siteInfo.classList.add("is-open");
+  popIn(els.siteInfo, els.sec);
+  setUiCover(true);
 }
 
 function placeSiteInfo() {
@@ -1158,10 +1238,7 @@ function openSiteInfo() {
         openSettings("security");
       });
 
-      placeSiteInfo();
-      siteInfoOpen = true;
-      els.siteInfo.classList.add("is-open");
-      setUiCover(true);
+      showSiteInfo();
     })
     .catch((err) => {
       if (asked !== activeTab) return;
@@ -1170,10 +1247,7 @@ function openSiteInfo() {
         '<button type="button" class="si-close" aria-label="Close">×</button></div>';
       els.siteInfo.querySelector("p").textContent = String(err && err.message ? err.message : err);
       els.siteInfo.querySelector(".si-close").addEventListener("click", closeSiteInfo);
-      placeSiteInfo();
-      siteInfoOpen = true;
-      els.siteInfo.classList.add("is-open");
-      setUiCover(true);
+      showSiteInfo();
     });
 }
 
@@ -1287,11 +1361,12 @@ function placeSuggest() {
 }
 
 function closeSuggest() {
+  const was = suggestOpen;
   suggestOpen = false;
   suggestIndex = -1;
   suggestItems = [];
   els.suggest.classList.remove("is-open");
-  els.suggest.innerHTML = "";
+  if (was) popOut(els.suggest, () => { els.suggest.innerHTML = ""; });
   reportBounds();
 }
 
@@ -1323,6 +1398,7 @@ function renderSuggest() {
   }
   placeSuggest();
   els.suggest.classList.add("is-open");
+  if (!suggestOpen) popIn(els.suggest, els.urlWrap); // typing on fills the same list
   suggestOpen = true;
   reportBounds();
 }
@@ -1362,7 +1438,6 @@ els.reload.addEventListener("click", () =>
   callTab("browser.command", { command: loading ? "stop" : "reload" }).catch(() => {}),
 );
 document.getElementById("newtab").addEventListener("click", () => openTab(homepage));
-els.home.addEventListener("click", () => navigateTo(homepage));
 els.sec.addEventListener("click", () => {
   if (siteInfoOpen) closeSiteInfo();
   else openSiteInfo();
@@ -1390,12 +1465,9 @@ els.url.addEventListener("blur", () => {
     closeSuggest();
     els.url.value = currentUrl;
     paintSecurity(currentUrl, lastConnection);
-    // Restore the page under the toolbar; leave focus on the chrome, not the page.
+    // The page comes back under the toolbar. The keyboard stays where the person went with it:
+    // on the button they moved on to, never in the page.
     placeAgain();
-    try {
-      els.home.focus({ preventScroll: true });
-      els.home.blur();
-    } catch (_) { /* ignore */ }
   }, 120);
 });
 els.url.addEventListener("input", () => {
@@ -1440,6 +1512,11 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && siteInfoOpen) {
     e.preventDefault();
     closeSiteInfo();
+    return;
+  }
+  if (e.key === "F11" && canZen()) { // pressed in here Ducky's own window never hears it
+    e.preventDefault();
+    toggleZen().catch(() => {});
     return;
   }
   const k = e.key.toLowerCase();
@@ -1499,6 +1576,7 @@ async function loadPrefs() {
 "use strict";
 paintButtons();
 window.addEventListener("message", onMessage);
+askPanelWindow();
 boot(0);
 </script>
 </body>
