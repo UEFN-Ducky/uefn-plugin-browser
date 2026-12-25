@@ -1,90 +1,82 @@
 "use strict";
 
-/* ── The agent switches: keep agents out of one page tab, or of this whole window ── */
+/* ── The robot in the toolbar: lets agents into the page tab on screen, or keeps them out ── */
 
 (() => {
   const style = document.createElement("style");
   style.textContent = `
-#toolbar #agents { color: #4ade80; }
-#toolbar #agents.off { color: var(--insecure); }
-#agents .slash, #agents-window .slash { display: none; }
-#agents.off .slash, #agents-window.off .slash { display: inline; }
-#agents-window {
-  display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto; height: 22px; margin: 0 2px 3px auto; padding: 0 8px;
-  border: 1px solid var(--border); border-radius: 11px; background: transparent; color: var(--text-dim);
-  font: inherit; font-size: 11px; white-space: nowrap; cursor: pointer;
-}
-#agents-window:hover:not(:disabled) { background: rgba(255, 255, 255, 0.07); color: var(--text); }
-#agents-window:disabled { opacity: 0.4; cursor: default; }
-#agents-window.off { color: var(--insecure); border-color: rgba(255, 180, 180, 0.4); }
-.ptab.agents-off .ptab-title::before {
+#toolbar #agents { color: var(--green, var(--secure)); }
+#toolbar #agents.off { color: var(--fg-dim, var(--text-dim)); }
+#agents .slash { display: none; }
+#agents.off .slash { display: inline; }
+.ptab.agents-on .ptab-title::before {
   content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%;
-  background: var(--insecure); vertical-align: middle;
+  background: var(--green, var(--secure)); vertical-align: middle;
 }
 `;
   document.head.appendChild(style);
 })();
 
-/** The setting backend/__init__.py reads: page tabs (`<window>::<tab>`) and windows, by comma. */
-const AGENTS_OFF = "agentsOff";
-const agentsTabButton = document.getElementById("agents");
-const agentsWindowButton = document.getElementById("agents-window");
-let agentsOff = new Set();
+/** The setting backend/__init__.py reads: the page tabs (`<window>::<tab>`) agents may use, by
+ *  comma. A tab that isn't in it is off; the backend adds the ones agents open. */
+const AGENTS_ON = "agentsOn";
+/** Another window or the backend may save at the same moment: looked at again after this long. */
+const AGENTS_CHECK_MS = 300;
+const agentsButton = document.getElementById("agents");
+agentsButton.classList.add("off");
+let agentsOn = new Set();
 /** One change at a time: each starts from what the one before it saved. */
 let agentsSaving = Promise.resolve();
 
-function agentsOffList(value) {
+function agentsOnList(value) {
   return new Set((typeof value === "string" ? value : "").split(",").filter(Boolean));
 }
 
-function setAgentsOff(value) {
-  agentsOff = agentsOffList(value);
+function setAgentsOn(value) {
+  agentsOn = agentsOnList(value);
   paintAgents();
 }
 
-function windowOff() {
-  return !!myTab && agentsOff.has(myTab);
-}
+/** index.html's names for the two. */
+const AGENTS_OFF = AGENTS_ON;
+const setAgentsOff = setAgentsOn;
 
-function tabOff(id) {
-  return windowOff() || agentsOff.has(myTab + "::" + id);
-}
-
-/** What agents can do with the page on screen while its switch is on. */
-function agentsAllowed(state) {
-  if (state && state.person_only) return "Agents never use account and payment pages.";
-  if (state && state.agents === false) return "Agents ask you before they use this site.";
-  return "Agents can use this tab, on the sites you allow.";
+function tabOn(id) {
+  return !!myTab && agentsOn.has(myTab + "::" + id);
 }
 
 function paintAgents() {
-  const all = windowOff();
-  const off = !!activeTab && tabOff(activeTab);
-  agentsTabButton.disabled = !myTab || !activeTab || all;
-  agentsTabButton.classList.toggle("off", off);
-  agentsTabButton.setAttribute("aria-pressed", String(!off));
-  agentsTabButton.title = all ? "Agents are off for this whole window. Turn them on beside the tabs."
-    : off ? "Agents can't see or use this tab. Click to let them back in."
-    : agentsAllowed((tabById(activeTab) || {}).state) + " Click to keep them out of this tab.";
-  agentsWindowButton.disabled = !myTab;
-  agentsWindowButton.classList.toggle("off", all);
-  agentsWindowButton.setAttribute("aria-pressed", String(!all));
-  agentsWindowButton.querySelector(".label").textContent = all ? "Agents off" : "Agents on";
-  agentsWindowButton.title = all ? "Agents can't see or use any tab in this window. Click to let them back in."
-    : "Click to keep agents out of every tab in this window.";
-  for (const el of strip.children) el.classList.toggle("agents-off", tabOff(el.dataset.tab));
+  const state = (tabById(activeTab) || {}).state;
+  const never = !!(state && state.person_only);
+  const on = !never && !!activeTab && tabOn(activeTab);
+  agentsButton.disabled = !myTab || !activeTab || never;
+  agentsButton.classList.toggle("off", !on);
+  agentsButton.setAttribute("aria-pressed", String(on));
+  agentsButton.title = never ? "Agents never use account and payment pages."
+    : on ? "Agents can use this tab. Press to keep them out."
+    : "Agents can't see this tab. Press to let them in.";
+  for (const el of strip.children) el.classList.toggle("agents-on", tabOn(el.dataset.tab));
 }
 
-/** Turn agents off (or on again) for a page tab or a window. Shown only once it is saved: until
- *  then agents still go by the old choice. Other windows' choices are read again first. */
-function saveAgentsOff(id, off) {
+/** Let agents into these page tabs, or keep them out. Shown only once it is saved: until then
+ *  agents still go by the old choice. What others saved is read again first and kept. */
+function saveAgentsOn(ids, on) {
   const save = async () => {
-    const list = agentsOffList((await call("prefs.get", { id: AGENTS_OFF })).value);
-    if (off) list.add(id);
-    else list.delete(id);
-    const value = [...list].join(",");
-    await call("prefs.set", { id: AGENTS_OFF, value });
-    setAgentsOff(value);
+    for (let turn = 0; turn < 3; turn++) {
+      if (turn) await new Promise((done) => setTimeout(done, AGENTS_CHECK_MS));
+      const list = agentsOnList((await call("prefs.get", { id: AGENTS_ON })).value);
+      if (ids.every((id) => list.has(id) === on)) {
+        setAgentsOn([...list].join(","));
+        return;
+      }
+      for (const id of ids) {
+        if (on) list.add(id);
+        else list.delete(id);
+      }
+      const value = [...list].join(",");
+      await call("prefs.set", { id: AGENTS_ON, value });
+      setAgentsOn(value);
+    }
   };
   agentsSaving = agentsSaving.then(save).catch((err) => {
     note("The agent switch couldn't be saved: " + err.message);
@@ -92,20 +84,17 @@ function saveAgentsOff(id, off) {
   return agentsSaving;
 }
 
-/** A page opened from a tab agents are kept out of is kept from them too. */
+/** A page opened from a tab agents may use is theirs too. */
 function agentsFollow(opener, id) {
-  if (opener && id && agentsOff.has(myTab + "::" + opener)) saveAgentsOff(myTab + "::" + id, true);
+  if (opener && id && tabOn(opener)) saveAgentsOn([myTab + "::" + id], true);
 }
 
-/** A closed page tab needs no switch any more; a window with no page left neither. */
+/** A closed page tab is on for nobody any more; with the last one, none of this window is. */
 function agentsForget(id, last) {
-  if (agentsOff.has(myTab + "::" + id)) saveAgentsOff(myTab + "::" + id, false);
-  if (last && windowOff()) saveAgentsOff(myTab, false);
+  const mine = [...agentsOn].filter((x) => x === myTab + "::" + id || (last && x.startsWith(myTab + "::")));
+  if (mine.length) saveAgentsOn(mine, false);
 }
 
-agentsTabButton.addEventListener("click", () => {
-  if (myTab && activeTab) saveAgentsOff(myTab + "::" + activeTab, !agentsOff.has(myTab + "::" + activeTab));
-});
-agentsWindowButton.addEventListener("click", () => {
-  if (myTab) saveAgentsOff(myTab, !windowOff());
+agentsButton.addEventListener("click", () => {
+  if (myTab && activeTab) saveAgentsOn([myTab + "::" + activeTab], !tabOn(activeTab));
 });

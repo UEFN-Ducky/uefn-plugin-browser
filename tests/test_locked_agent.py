@@ -23,6 +23,8 @@ PRIVATE = f"{MAIN}~privateagent"
 def _app(monkeypatch, locked: str | None, listed: bool = False, private_opens: bool = True) -> dict:
     """A Ducky whose Browser window shows its logins *locked* (None: an app older than the lock).
     *listed*: the locked page is already open, so the pane list shows it."""
+    for name, empty in (("_SEEN_ON", set()), ("_UNSAVED", set()), ("_CHAT_TABS", {})):
+        monkeypatch.setattr(plugin, name, empty)
     seen: dict = {"rpc": [], "went": []}
 
     def state(pid: str) -> dict:
@@ -37,7 +39,7 @@ def _app(monkeypatch, locked: str | None, listed: bool = False, private_opens: b
 
     def rpc(method, params, timeout=0):
         seen["rpc"].append((method, dict(params)))
-        if params.get("instance") and not private_opens:
+        if params.get("instance") == "privateagent" and not private_opens:
             return {"ok": False, "error": "unknown panel"}
         return {"ok": True, "tab": MAIN + ("~" + params["instance"] if params.get("instance") else "")}
 
@@ -58,9 +60,11 @@ def _app(monkeypatch, locked: str | None, listed: bool = False, private_opens: b
     ui_web.browser_overlay = overlay
     panel_rpc = types.ModuleType("backend.panel.rpc")
     panel_rpc.panel_rpc = rpc
+    host = types.ModuleType("frontend.ui_web.plugin_host_api")
+    host.cache_get = lambda plugin_id, key: {}
     for name, module in {
         "frontend": types.ModuleType("frontend"), "frontend.ui_web": ui_web,
-        "frontend.ui_web.browser_overlay": overlay,
+        "frontend.ui_web.browser_overlay": overlay, "frontend.ui_web.plugin_host_api": host,
         "backend": types.ModuleType("backend"), "backend.panel": types.ModuleType("backend.panel"),
         "backend.panel.rpc": panel_rpc,
     }.items():
@@ -90,11 +94,11 @@ def test_a_locked_page_already_open_goes_straight_to_the_private_window(monkeypa
 
 
 @pytest.mark.parametrize("locked", ["", None])
-def test_open_logins_and_older_apps_use_the_browser_as_before(monkeypatch, locked) -> None:
+def test_open_logins_and_older_apps_use_the_agents_window(monkeypatch, locked) -> None:
     seen = _app(monkeypatch, locked)
     out = plugin.open_page("https://example.org/", conv_id="c1")
-    assert out["ok"] and out["pane_id"] == f"{MAIN}::a1" and "note" not in out
-    assert [params.get("instance") for _, params in seen["rpc"]] == [None]
+    assert out["ok"] and out["pane_id"] == f"{MAIN}~agents::a1" and "note" not in out
+    assert [params.get("instance") for _, params in seen["rpc"]] == ["agents"]
 
 
 def test_a_workflow_still_brings_up_the_persons_own_window(monkeypatch) -> None:
@@ -116,6 +120,7 @@ def test_page_tools_use_the_private_window_while_locked(monkeypatch) -> None:
                                           {"pane_id": f"{PRIVATE}::a1", "locked": "", "private": True}]
     seen["overlay"].agent_sites = lambda: ["example.org"]
     seen["overlay"].sensitive_site = lambda u: False
+    plugin._UNSAVED.add(f"{PRIVATE}::a1")  # an agent opened it
     assert plugin._agent_page("", "c1") == (f"{PRIVATE}::a1", "")
 
     seen["overlay"].list_panes = lambda: [{"pane_id": f"{MAIN}::a1", "locked": "locked"}]

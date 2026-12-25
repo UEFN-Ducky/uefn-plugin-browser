@@ -16,7 +16,23 @@ plugin = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(plugin)
 
 
+APP = "plugin:browser:browser"
+
+
 def _overlay(monkeypatch, url: str, sites: list[str]) -> types.SimpleNamespace:
+    """A page in a tab the person let agents into: only the site is still a question."""
+    for name, empty in (("_SEEN_ON", set()), ("_UNSAVED", set()), ("_CHAT_TABS", {}), ("_REFUSED_TABS", set())):
+        monkeypatch.setattr(plugin, name, empty)
+    prefs = {"agentsOn": f"pane1,{APP}::t1,{APP}::t2"}
+    host = types.ModuleType("frontend.ui_web.plugin_host_api")
+    host.prefs_plugin_get = lambda plugin_id: dict(prefs)
+    host.prefs_plugin_set = lambda plugin_id, new: prefs.update(new) or {"ok": True}
+    host.cache_get = lambda plugin_id, key: {"windows": {f"{APP}~agents": {"tabs": [{"id": "t9"}]}}}
+    push = types.ModuleType("frontend.ui_web.agent_turns.push")
+    push.push_ui_event = lambda event: None
+    monkeypatch.setitem(sys.modules, "frontend.ui_web.plugin_host_api", host)
+    monkeypatch.setitem(sys.modules, "frontend.ui_web.agent_turns", types.ModuleType("frontend.ui_web.agent_turns"))
+    monkeypatch.setitem(sys.modules, "frontend.ui_web.agent_turns.push", push)
     overlay = types.SimpleNamespace(
         pick_pane_id=lambda pane_id="": "pane1",
         get_state=lambda pid: {"url": url},
@@ -241,14 +257,15 @@ def test_agents_open_switch_and_close_page_tabs(monkeypatch) -> None:
         pid if any(p["pane_id"] == pid for p in panes) else ("" if pid else panes[0]["pane_id"]))
     overlay.normalize_url = lambda u: u
     overlay.is_app_ui_url = lambda u: False
-    monkeypatch.setattr(plugin, "_browser_tab", lambda front=False: (f"{app}::t1", ""))
+    # The agents' window came back with a page of before: the new tab is one of its own beside it.
+    monkeypatch.setattr(plugin, "_open_tab", lambda front, instance="": (f"{app}~{instance}::t9", ""))
 
     out = plugin.new_tab("https://linkedin.com/feed")
-    assert out["ok"] and out["pane_id"].startswith(f"{app}::a") and sent[-1][1] == "new"
+    assert out["ok"] and out["pane_id"].startswith(f"{app}~agents::a") and sent[-1][1] == "new"
     listed = plugin.tabs_info()["tabs"]
     assert [t["active"] for t in listed] == [True, False]
     assert plugin.switch_tab(out["pane_id"]) == {"ok": True} and sent[-1][1] == "switch"
-    assert plugin.close_tab(out["pane_id"]) == {"ok": True} and sent[-1][:2] == (app, "close")
+    assert plugin.close_tab(out["pane_id"]) == {"ok": True} and sent[-1][:2] == (f"{app}~agents", "close")
     assert plugin.close_tab(f"{app}::nope")["ok"] is False
 
 

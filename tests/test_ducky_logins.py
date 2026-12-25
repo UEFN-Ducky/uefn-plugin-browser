@@ -7,7 +7,7 @@ import types
 
 import pytest
 from fake_app import MAIN, ducky
-from test_agents_off import plugin
+from test_agents_off import forget, plugin
 from test_login_settings import SIGNED_IN, _answer, _mount, _parts, _text, _wait_said, _wait_text
 
 X = {"id": "a1", "site": "x.com", "user": "pond_ducky"}
@@ -43,14 +43,16 @@ def test_an_app_without_ducky_logins_shows_no_section() -> None:
 @pytest.fixture
 def app(monkeypatch) -> types.SimpleNamespace:
     """Ducky's window with two saved logins; `signed` is what it was asked to sign in."""
+    forget(monkeypatch)
     overlay = types.SimpleNamespace(
+        get_state=lambda pid: {"url": "https://reddit.com/", "agents": True}, site_of=lambda url: "reddit.com",
         signed=[], saved_logins=lambda: {"ok": True, "accounts": [X, MAIL]},
         pick_pane_id=lambda pid="", allow_fallback=True: pid,
         sign_in=lambda pid, login: overlay.signed.append((pid, login)) or {"ok": True, "result": "signed_in"},
     )
     api = types.ModuleType("backend.plugin_api")
     api.browser_overlay = overlay
-    api.prefs_plugin_get = lambda plugin_id: {"agentsOff": f"{MAIN}~work"}
+    api.prefs_plugin_get = lambda plugin_id: {}
     monkeypatch.setitem(sys.modules, "backend", types.ModuleType("backend"))
     monkeypatch.setitem(sys.modules, "backend.plugin_api", api)
     monkeypatch.setattr(plugin, "_open_tab", lambda front, instance="": (f"{MAIN}~{instance}::t1", ""))
@@ -65,11 +67,11 @@ def test_a_ducky_signs_in_in_a_window_of_its_own(app, login: str) -> None:
     assert app.signed == [(f"{MAIN}~privateagent::t1", "a1")]
 
 
-def test_a_login_that_is_not_there_or_a_window_that_is_off(app) -> None:
+def test_a_login_that_is_not_there_or_a_tab_that_is_off(app) -> None:
     out = plugin.sign_in("reddit.com")
     assert out["ok"] is False and out["accounts"] == [X, MAIL]
     assert plugin.sign_in("")["ok"] is False
-    assert "turned agents off" in plugin.sign_in("a1", pane_id=f"{MAIN}~work::t3")["error"]
+    assert plugin._PANE_WORK["sign_in"](login="a1", pane_id=f"{MAIN}~work::t3")["need_tab"] == f"{MAIN}~work::t3"
     app.saved_logins = lambda: {"ok": True, "accounts": [X, X | {"id": "a3", "user": "other"}]}
     assert "use an id" in plugin.sign_in("x.com")["error"]
     assert app.signed == []
