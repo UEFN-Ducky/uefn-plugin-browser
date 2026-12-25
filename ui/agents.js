@@ -37,10 +37,6 @@ function setAgentsOn(value) {
   paintAgents();
 }
 
-/** index.html's names for the two. */
-const AGENTS_OFF = AGENTS_ON;
-const setAgentsOff = setAgentsOn;
-
 function tabOn(id) {
   return !!myTab && agentsOn.has(myTab + "::" + id);
 }

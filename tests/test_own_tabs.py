@@ -150,14 +150,13 @@ def test_a_website_cannot_open_our_pages() -> None:
         assert app.strip() == ["*UEFNDUCKY"]
 
 
-def test_the_page_hears_who_it_belongs_to_and_reaches_the_app() -> None:
+def test_the_page_hears_what_the_app_can_do_and_reaches_it() -> None:
     with _browser() as app:
         tab = app.tab()
-        work = {"id": "abcdef", "name": "Work", "color": "#4488ff"}
-        tab.evaluate("window.addEventListener('ducky-profiles', () => { window.__heard = profile.name + ' of ' + profiles.length; })")
+        tab.evaluate("window.addEventListener('ducky-profiles', () => { window.__heard = features.join(); })")
         tab.evaluate("d => window.postMessage({channel: 'browser-plugin-boot', type: 'profiles', ...d}, '*')",
-                     {"profile": work, "profiles": [{"id": "", "name": "Me", "color": "#222222"}, work]})
-        tab.wait_for_function("window.__heard === 'Work of 2'")
+                     {"features": ["extensions", "downloads"]})
+        tab.wait_for_function("window.__heard === 'extensions,downloads'")
 
         app.page.evaluate("""() => window.addEventListener('message', (e) => {
             if (e.data && e.data.type === 'app') window.__asked = e.data; })""")

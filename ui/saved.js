@@ -41,8 +41,6 @@ const NOTE_SHOW_MS = 20000;
 /** One line above the page. It takes room from the page: a native page hides what is under it. */
 const noteLine = document.createElement("div");
 let noteTimer = 0;
-const oldNote = document.getElementById("savenote"); // it had its place in the tab strip
-if (oldNote) oldNote.remove();
 noteLine.id = "savenote";
 noteLine.setAttribute("role", "status");
 els.content.before(noteLine);

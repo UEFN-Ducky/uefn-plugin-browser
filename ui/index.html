@@ -357,16 +357,6 @@
   }
   .si-btn:hover { background: var(--btn-hover); }
   .si-btn:active { background: var(--btn-pressed); }
-  #savenote {
-    align-self: center;
-    margin-left: 8px;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: 11px;
-    color: var(--insecure);
-  }
   /* A private window looks a little different, so it is never taken for the normal one. */
   #app.is-private { --toolbar-bg: color-mix(in srgb, var(--purple) 14%, var(--panel-header)); }
   #private-label {
@@ -418,7 +408,6 @@
   <div id="tabstrip">
     <div id="tabs" role="tablist" aria-label="Browser tabs"></div>
     <button type="button" id="newtab" title="New tab (Ctrl+T)" aria-label="New tab">+</button>
-    <span id="savenote" role="status"></span>
   </div>
   <div id="toolbar">
     <span id="private-label" hidden>Private</span>
@@ -629,12 +618,9 @@ function openSettings(section = "") {
   return t.id;
 }
 
-/* ── Who this window belongs to, and what this app can do (ui/boot.js says it) ── */
+/* ── What this app can do (ui/boot.js says it), and who is signed in ── */
 
-/** { id, name, color }; id "" is the main profile. */
-let profile = { id: "", name: "", color: "" };
-let profiles = [];
-/** What this app can do: "profiles", "extensions", "private" (windows whose logins it keeps apart). */
+/** What this app can do: "extensions", "downloads", "private" (windows whose logins it keeps apart)… */
 let features = [];
 /** The person's Google account as the app reads it: { signed_in, name, email, picture }. null: not
  *  known, or an app that can't tell. */
@@ -643,9 +629,6 @@ let accountAsking = false;
 
 function takeProfiles(d) {
   if (Array.isArray(d.features)) features = d.features;
-  if (Array.isArray(d.profiles)) profiles = d.profiles;
-  if (d.profile && typeof d.profile === "object") profile = d.profile;
-  else profile = profiles.find((p) => p.id === profile.id) || profile;
   paintButtons();
   window.dispatchEvent(new CustomEvent("ducky-profiles"));
   refreshAccount();
@@ -1545,7 +1528,7 @@ async function loadPrefs() {
   }
   settings = prefs;
   paintPrivate();
-  setAgentsOff(prefs[AGENTS_OFF]);
+  setAgentsOn(prefs[AGENTS_ON]);
   const text = (id) => (typeof prefs[id] === "string" ? prefs[id].trim() : "");
   homepage = text("homepage").replace(/\/+$/, "") || HOMEPAGE_DEFAULT;
   // Ship moved off DuckDuckGo — rewrite the old default once so Home isn't stuck.
