@@ -41,8 +41,9 @@ def test_two_windows_with_three_pages_come_back_after_a_restart() -> None:
         app.page.wait_for_timeout(300)
         # One page loads in each window, not every one.
         assert app.loaded(MAIN) == ["https://b.com"] and app.loaded(TWO) == ["https://c.com"]
-        assert _open_menu(app) == ["Copen", "B2 tabs"]  # the newest change first
-        assert app.page.eval_on_selector_all(".browser-win-page", "els => els.map(e => e.textContent)") == ["C", "A", "B"]
+        assert _open_menu(app) == ["Copen", "B2 tabs, open"]  # the newest change first
+        assert app.page.eval_on_selector_all(".browser-win-page .browser-win-label", "els => els.map(e => e.textContent)") == [
+            "C", "A", "B"]
 
 
 def test_a_window_closed_with_its_pages_opens_again_from_the_globe() -> None:
@@ -80,16 +81,97 @@ def test_tabs_locked_at_the_start_come_back_and_are_never_replaced() -> None:
     """The account's key can take a while after a start. Until then a read looks like "nothing saved"."""
     mine = {"v": 1, "windows": {MAIN: _window("https://a.com", "https://b.com", active=1)}}
     with ducky(saved={"windows": mine}, locked=True) as app:
-        note = app.tab().wait_for_selector("#savenote:not(:empty)", timeout=15000)
-        assert note.text_content() == f"{LOCKED} Your saved tabs come back by themselves."
         app.wait_strip(["*UEFNDUCKY"])  # the Browser works meanwhile
         assert app.saved("windows") == mine
+        assert app.tab().text_content("#savenote") == ""  # and says nothing of it
 
         app.disk.locked = False
         app.wait_strip(["A", "*B"])  # and the homepage opened meanwhile is gone
-        app.tab().wait_for_selector("#savenote:empty", state="attached")
+        assert app.tab().text_content("#savenote") == ""
         app.page.wait_for_timeout(1500)
         assert _windows(app) == {MAIN: ["https://a.com", "https://b.com"]}
+
+
+def test_tabs_missing_for_half_a_minute_are_said_once_above_the_page() -> None:
+    mine = {"v": 1, "windows": {MAIN: _window("https://a.com")}}
+    with ducky(saved={"windows": mine}, locked=True) as app:
+        tab = app.tab()
+        app.wait_strip(["*UEFNDUCKY"])
+        top = tab.evaluate("els.content.getBoundingClientRect().top")
+        tab.evaluate("() => { const now = Date.now; Date.now = () => now() + 31000; }")
+        note = tab.wait_for_selector("#savenote:not(:empty)", timeout=15000)
+        assert note.query_selector("span").text_content() == f"Your saved tabs can't be opened yet. {LOCKED}"
+        assert tab.query_selector("#tabstrip #savenote") is None
+        assert tab.evaluate("els.content.getBoundingClientRect().top") > top  # it takes room from the page
+        app.disk.locked = False
+        tab.click("#savenote button:text-is('Try again')")
+        app.wait_strip(["*A"])
+        assert tab.text_content("#savenote") == ""
+
+
+def test_without_the_helper_script_nothing_is_said() -> None:
+    """A window of its own in an older app: nobody there can answer."""
+    with ducky(helper=False) as app:
+        app.wait_strip(["*UEFNDUCKY"])
+        app.tab().evaluate("""() => { const now = Date.now; Date.now = () => now() + 31000;
+            restoreLater(startNo, 100, Promise.reject(new Error(BUSY))); }""")
+        app.page.wait_for_timeout(500)
+        assert app.tab().text_content("#savenote") == "" and app.tab().text_content("#notice") == ""
+
+
+def _pane(sub: str, url: str, **more) -> dict:
+    return {"pane_id": f"{MAIN}::{sub}", "url": url, "title": url.split("//")[1].split(".")[0].upper(), **more}
+
+
+def test_pages_that_are_open_already_are_drawn_before_any_answer() -> None:
+    """The Browser was pulled into another window: its pages came along."""
+    pages = [_pane("p0", "https://a.com"), _pane("p1", "https://b.com", can_back=True, hidden_why="tab_off_screen"),
+             _pane("p2", "https://c.com")]
+    mine = {"v": 1, "windows": {MAIN: _window("https://a.com", "https://b.com", "https://c.com", "https://asleep.com", active=1)}}
+    with ducky(saved={"windows": mine}, open=pages, boot_after=3000) as app:
+        app.wait_strip(["A", "*B", "C"])
+        assert app.page.evaluate("performance.now()") < 3000  # ui/boot.js isn't even there yet
+        tab = app.tab()
+        assert tab.input_value("#url") == "https://b.com"
+        assert tab.is_enabled("#back") and tab.is_disabled("#forward")
+        app.wait_saved(lambda: any(b["tab"] == "p1" and b["visible"] for b in app.calls("browser.bounds")), "the page's place")
+
+        app.wait_strip(["A", "*B", "C", "ASLEEP"])  # what wasn't loaded joins them
+        app.page.wait_for_timeout(300)
+        assert app.loaded() == []
+        assert not [c for c in app.calls("browser.command") if c.get("command") == "reload"]
+        assert _windows(app) == {MAIN: ["https://a.com", "https://b.com", "https://c.com", "https://asleep.com"]}
+
+
+def test_the_page_on_screen_is_the_saved_one_when_the_app_cannot_tell() -> None:
+    pages = [_pane("p0", "https://a.com"), _pane("p1", "https://b.com"), _pane("p2", "https://c.com")]
+    mine = {"v": 1, "windows": {MAIN: _window("https://a.com", "https://b.com", "https://c.com", active=0)}}
+    for later in (0, 900):  # the answer comes at once, or after the first picture
+        with ducky(saved={"windows": mine}, open=pages, boot_after=later) as app:
+            app.wait_strip(["*A", "B", "C"])
+            assert app.loaded() == []
+
+
+def test_the_toolbar_waits_for_the_first_picture_but_not_long() -> None:
+    with ducky(helper=False, answers={"browser.tabs": {"ok": False, "error": "not yet"}}) as app:
+        tab = app.tab()
+        tab.wait_for_function("typeof boot === 'function' && !els.app.classList.contains('is-starting')", timeout=2000)
+        assert tab.is_visible("#toolbar") and tab.is_visible("#tabstrip")
+        assert tab.text_content("#notice") == ""
+        style = tab.evaluate("() => { els.app.classList.add('is-starting'); return getComputedStyle(els.toolbar).visibility; }")
+        assert style == "hidden"
+
+
+def test_the_blockers_list_comes_by_itself_and_reaches_the_launcher() -> None:
+    saved = {"windows": {"v": 1, "windows": {MAIN: _window("https://news.com")}}, "shield": {"v": 1, "off": ["news.com"]}}
+    with ducky(saved=saved) as app:
+        app.wait_strip(["*NEWS"])
+        app.wait_saved(lambda: [c["off"] for c in app.calls("browser.command") if c.get("command") == "shield"][-1:] == [["news.com"]],
+                       "the list")
+        assert app.tab().evaluate("shieldOff") == ["news.com"]
+        # A page that was faster than the list loads once more, now with the blocker off.
+        app.tab().evaluate("() => { shieldSent = false; startShield(['news.com']); }")
+        app.wait_saved(lambda: len([c for c in app.calls("browser.command") if c.get("command") == "reload"]) >= 1, "the reload")
 
 
 def test_a_lock_that_ends_between_a_read_and_its_save_costs_no_window() -> None:
@@ -132,11 +214,15 @@ def test_a_slow_answer_still_brings_the_tabs_back() -> None:
 def test_the_tabs_never_wait_for_an_app_that_is_busy_with_the_logins() -> None:
     saved = {"windows": {"v": 1, "windows": {MAIN: _window("https://a.com", "https://b.com")}}}
     with ducky(saved=saved, boot_after=600) as app:
-        app.page.evaluate("() => { window.__apiAnswers.browser_pane_logins = new Promise((done) => { window.__loginsAnswer = done; }); }")
+        app.page.evaluate("""() => { for (const name of ['browser_pane_logins', 'browser_runtime_info'])
+            window.__apiAnswers[name] = new Promise((done) => { window['__' + name] = done; }); }""")
         app.wait_strip(["*A", "B"])
+        assert app.page.evaluate("performance.now()") < 2500
         assert app.tab().text_content("#savenote") == "" and app.tab().evaluate("features") == []
-        # The answer comes after all: private windows are offered from then on.
-        app.page.evaluate("window.__loginsAnswer({ ok: true })")
+        # The answers come after all: the buttons are there from then on.
+        app.page.evaluate("window.__browser_runtime_info({ ok: true, features: ['profiles', 'extensions'] })")
+        app.tab().wait_for_function("features.includes('extensions') && !features.includes('profiles')")
+        app.page.evaluate("window.__browser_pane_logins({ ok: true })")
         app.tab().wait_for_function("features.includes('private')")
 
 
@@ -181,7 +267,7 @@ def test_a_refused_save_is_said_and_tried_again() -> None:
         assert note.text_content() == "Tabs couldn't be saved: the disk is full"
         app.disk.refuse = ""
         app.wait_saved(lambda: _windows(app) == {MAIN: ["https://b.com"]})
-        app.tab().wait_for_selector("#savenote:empty", state="attached")
+        app.tab().wait_for_selector("#savenote:empty", state="attached", timeout=15000)
 
 
 def test_only_real_changes_are_saved() -> None:

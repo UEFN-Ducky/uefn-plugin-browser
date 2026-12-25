@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 
-from fake_app import MAIN, ducky
+from fake_app import MAIN, ducky, is_on
 
 BLOCKER = "abcdefghijklmnopabcdefghijklmnop"
 NOTES = "ponmlkjihgfedcbaponmlkjihgfedcba"
@@ -22,9 +22,9 @@ def _ext(id_: str, name: str, **more) -> dict:
 
 ALL = [_ext(BLOCKER, "Blocker"), _ext(NOTES, "Notes", popup=False), _ext(QUIET, "Quiet", on=False)]
 
-# The app's side of the settings: each profile's extensions, and what it says to the next change.
+# The app's side of the settings: the person's extensions (those of ""), and what it says to the next change.
 STORE = """(start) => {
-  window.__kept = start;       // profile -> its extensions
+  window.__kept = start;       // whose -> their extensions
   window.__asked = [];         // [action, what it was sent]
   window.__next = null;        // the answer to the next change, or a promise of one
   window.pywebview.api.browser_pane_logins = async (action, text) => {
@@ -177,9 +177,9 @@ def test_no_button_on_todays_app_or_in_a_private_window() -> None:
 
 
 @contextmanager
-def _settings(kept: dict[str, list[dict]], tab: str = MAIN, **more):
+def _settings(kept: dict[str, list[dict]], tab: str = MAIN, runtime: dict = RUNTIME, **more):
     """The extensions' settings alone, in a box of the test's own, on an app that keeps *kept*."""
-    with ducky(api={"browser_runtime_info": RUNTIME}, tabs=(tab,), **more) as app:
+    with ducky(api={"browser_runtime_info": runtime}, tabs=(tab,), **more) as app:
         app.wait_strip(["*UEFNDUCKY"], tab)
         app.tab(tab).wait_for_selector("#extensions", state="visible")
         app.page.evaluate(STORE, kept)
@@ -229,7 +229,7 @@ def test_adding_waits_for_the_persons_yes() -> None:
         app.page.evaluate("window.__answer({ok: true})")
         _wait_rows(app, ["Blocker"])
         assert _asked(app) == [["extension_add", {"profile": "", "link": LINK}]]
-        assert tab.is_checked(".ext-row [role=switch]") and tab.is_enabled(".ext-settings button:text-is('Add')")
+        assert is_on(tab, ".ext-row [role=switch]") and tab.is_enabled(".ext-settings button:text-is('Add')")
         assert tab.is_hidden(".ext-settings [role=status]")
 
 
@@ -269,13 +269,13 @@ def test_switching_and_removing() -> None:
 
         tab.click(f"{row} [role=switch]")
         app.page.wait_for_function("window.__kept[''][0].on === false")
-        tab.wait_for_function("row => { const s = document.querySelector(row + ' [role=switch]'); return !s.checked && !s.disabled; }", arg=row)
+        tab.wait_for_function("row => { const s = document.querySelector(row + ' [role=switch]'); return s.ariaChecked === 'false' && !s.disabled; }", arg=row)
 
         # Refused: the switch goes back, with the reason.
         app.page.evaluate("window.__next = {ok: false, error: 'Close its page first.'}")
         tab.click(f"{row} [role=switch]")
         tab.wait_for_selector(f"{row} .ext-bad:text-is('Close its page first.')")
-        assert not tab.is_checked(f"{row} [role=switch]")
+        assert not is_on(tab, f"{row} [role=switch]")
 
         tab.click(f"{row} button:text-is('Remove')")
         _wait_rows(app, ["Notes"])
@@ -298,12 +298,34 @@ def test_an_update_that_wants_more_says_what() -> None:
         assert _asked(app)[-1] == ["extension_update", {"profile": "", "id": BLOCKER}]
 
 
-def test_each_profile_has_a_list_of_its_own() -> None:
-    work = f"{MAIN}~uabcdef12345"
-    saved = {"profiles": {"v": 1, "added": [{"id": "abcdef", "name": "Work", "color": "#5b9dff"}]}}
-    with _settings({"": [_ext(NOTES, "Notes")], "abcdef": []}, work, saved=saved) as app:
-        app.tab(work).wait_for_selector("text=No extensions yet.")
-        _add(app, work)
-        _wait_rows(app, ["Blocker"], work)
-        assert _asked(app) == [["extension_add", {"profile": "abcdef", "link": LINK}]]
-        assert app.page.evaluate("window.__kept[''].map(e => e.name)") == ["Notes"]
+STORE_BUTTON = ".ext-settings button:text-is('Open the Chrome Web Store')"
+LINK_BOX = ".ext-settings input[type=text]"
+
+
+def test_an_app_that_can_do_the_stores_button_leads_there_first() -> None:
+    with _settings({"": []}, runtime=RUNTIME | {"features": ["extensions", "store_page"]}) as app:
+        tab = app.tab()
+        tab.wait_for_selector("text=Press Add to Chrome there.")
+        assert not tab.is_visible(LINK_BOX)  # folded away
+        tab.click(".ext-by-link summary")
+        _add(app)
+        _wait_rows(app, ["Blocker"])
+        tab.click(STORE_BUTTON)
+        tab.wait_for_function("tabById(activeTab).url.startsWith('https://chromewebstore.google.com')")
+
+
+def test_an_older_app_shows_the_link_box_first() -> None:
+    with _settings({"": []}) as app:
+        tab = app.tab()
+        assert tab.is_visible(LINK_BOX) and tab.is_visible(STORE_BUTTON)
+        assert tab.query_selector(".ext-by-link") is None and "Press Add to Chrome" not in tab.inner_text(".ext-settings")
+        above = "([a, b]) => document.querySelector(a).getBoundingClientRect().top < document.querySelector(b).getBoundingClientRect().top"
+        assert tab.evaluate(above, [".ext-settings input", ".ext-settings .ext-buttons:nth-child(2) button"])
+
+
+def test_one_added_on_the_stores_page_shows_up_by_itself() -> None:
+    with _settings({"": []}) as app:
+        app.tab().wait_for_selector("text=No extensions yet.")
+        app.page.evaluate("window.__kept[''].push(window.__store)")
+        app.push({"type": "browser_extensions"})
+        _wait_rows(app, ["Blocker"])

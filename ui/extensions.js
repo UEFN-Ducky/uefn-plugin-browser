@@ -16,39 +16,41 @@
 
   const style = document.createElement("style");
   style.textContent = `
-.ext-list, .ext-window { background: #1a1a1e; border: 1px solid var(--border); border-radius: 8px;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55); color: var(--text); font-size: 12px; }
+.ext-list, .ext-window { background: var(--dropdown-bg); border: 1px solid var(--border); border-radius: var(--radius);
+  box-shadow: var(--shadow-dropdown); color: var(--fg); font-size: 12px; }
 .ext-list { width: 260px; padding: 4px; }
 .ext-list button { display: flex; align-items: center; gap: 9px; width: 100%; padding: 7px 9px; border: none; border-radius: 5px;
   background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-.ext-list button:hover:not(:disabled), .ext-list button:focus-visible { background: rgba(255, 255, 255, 0.08); outline: none; }
+.ext-list button:hover:not(:disabled), .ext-list button:focus-visible { background: var(--tab-hover); outline: none; }
 .ext-list button:disabled { opacity: 0.6; cursor: default; }
 .ext-list .ext-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ext-list .ext-more { margin-top: 4px; border-top: 1px solid var(--border); border-radius: 0 0 5px 5px; color: var(--text-dim); }
+.ext-list .ext-more { margin-top: 4px; border-top: 1px solid var(--border); border-radius: 0 0 5px 5px; color: var(--fg-dim); }
 .ext-list .ext-more:first-child { margin-top: 0; border-top: none; }
-.ext-line { margin: 0; padding: 8px 9px; color: var(--text-dim); overflow-wrap: anywhere; }
+.ext-line { margin: 0; padding: 8px 9px; color: var(--fg-dim); overflow-wrap: anywhere; }
 .ext-icon { flex: 0 0 auto; width: 18px; height: 18px; border-radius: 4px; object-fit: contain; }
-span.ext-icon { display: inline-flex; align-items: center; justify-content: center; background: rgba(255, 255, 255, 0.12);
+span.ext-icon { display: inline-flex; align-items: center; justify-content: center; background: var(--bg-hover);
   font-size: 10px; font-weight: 600; }
 .ext-window { padding: 5px; overflow: hidden; }
 .ext-view { display: flex; align-items: center; justify-content: center; }
-.ext-bad { color: var(--insecure); }
+.ext-bad { color: var(--red); }
 .ext-settings { display: flex; flex-direction: column; gap: 10px; font-size: 13px; }
 .ext-settings p { margin: 0; }
-.ext-settings .ext-dim { color: var(--text-dim); font-size: 12px; }
+.ext-settings .ext-dim { color: var(--fg-dim); font-size: 12px; }
 .ext-settings .ext-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
 .ext-settings input[type=text] { flex: 1 1 260px; min-width: 0; height: 30px; padding: 0 10px; border: 1px solid var(--border);
-  border-radius: 6px; background: var(--input-bg); color: var(--text); font: inherit; outline: none; }
-.ext-settings input[type=text]:focus { border-color: rgba(245, 196, 81, 0.45); }
+  border-radius: 6px; background: var(--input-bg); color: var(--fg); font: inherit; outline: none; }
+.ext-settings input[type=text]:focus { border-color: var(--border-focus); }
 .ext-settings [hidden] { display: none; }
 .ext-row { display: flex; gap: 11px; padding: 11px 0; border-top: 1px solid var(--border); }
 .ext-row .ext-icon { width: 28px; height: 28px; }
 .ext-about { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 5px; overflow-wrap: anywhere; }
-.ext-about ul { margin: 4px 0 0; padding-left: 18px; color: var(--text-dim); font-size: 12px; }
-.ext-about summary { cursor: pointer; color: var(--text-dim); font-size: 12px; }
+.ext-about ul { margin: 4px 0 0; padding-left: 18px; color: var(--fg-dim); font-size: 12px; }
+.ext-about summary { cursor: pointer; color: var(--fg-dim); font-size: 12px; }
 .ext-update { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 8px 10px; border-radius: 6px;
-  background: rgba(245, 196, 81, 0.1); }
-.ext-on { flex: 0 0 auto; align-self: flex-start; width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; }
+  background: var(--bg-hover); }
+.ext-row .ext-on { flex: 0 0 auto; align-self: flex-start; width: auto; padding: 2px; }
+.ext-top { display: flex; flex-direction: column; gap: 8px; }
+.ext-by-link summary { margin-bottom: 8px; color: var(--fg-dim); font-size: 12px; cursor: pointer; }
 `;
   document.head.append(style);
 
@@ -82,8 +84,8 @@ span.ext-icon { display: inline-flex; align-items: center; justify-content: cent
   /* ── What the app does ── */
 
   /** The app's answer; a "no" is an error with the app's own words. */
-  async function ask(action, params = {}, owner = profile.id) {
-    const res = await askApp("browser_pane_logins", [action, JSON.stringify({ profile: owner, ...params })]);
+  async function ask(action, params = {}) {
+    const res = await askApp("browser_pane_logins", [action, JSON.stringify(params)]);
     if (!res || res.ok === false) throw new Error((res && res.error) || "Ducky didn't answer.");
     return res;
   }
@@ -226,7 +228,7 @@ span.ext-icon { display: inline-flex; align-items: center; justify-content: cent
 
   /* ── The settings' section ── */
 
-  let shown = null; // { box, owner, link, add, said, rows }
+  let shown = null; // { box, link, add, said, rows, shape }
   /** An extension being added outlives a look at another tab: { said, bad, busy }. */
   let adding = { said: "", bad: false, busy: false };
 
@@ -250,16 +252,33 @@ span.ext-icon { display: inline-flex; align-items: center; justify-content: cent
       link.focus();
     });
     fill.hidden = !storePage();
-    buttons.append(button("Open the Chrome Web Store", () => openTab(STORE)), fill);
+    const store = button("Open the Chrome Web Store", () => openTab(STORE));
     const said = make("p");
     said.setAttribute("role", "status");
     const rows = make("div", "ext-rows");
-    box.append(
-      make("p", "ext-dim", "Only you can add extensions, never an agent or a plugin: Ducky asks you each time."),
-      entry, buttons, said, rows,
-    );
+    const intro = make("p", "ext-dim", "Only you can add extensions, never an agent or a plugin: Ducky asks you each time.");
+    const top = make("div", "ext-top");
+    box.append(intro, top, said, rows);
     root.append(box);
-    shown = { box, owner: profile.id, link, add, said, rows };
+    const mine = { box, link, add, said, rows, shape: null };
+    /** The store's own button adds one where the app can do that; the link box is then for the
+     *  rare case. An older app needs the link. */
+    mine.arrange = () => {
+      const byButton = features.includes("store_page");
+      if (mine.shape === byButton) return;
+      mine.shape = byButton;
+      buttons.replaceChildren(store, ...(byButton ? [] : [fill]));
+      if (!byButton) return top.replaceChildren(entry, buttons);
+      store.classList.add("main");
+      const fold = make("details", "ext-by-link");
+      const inside = make("div", "ext-buttons");
+      inside.append(entry, fill);
+      fold.append(make("summary", "", "Add by link"), inside);
+      fold.open = !!link.value || adding.busy || adding.bad;
+      top.replaceChildren(buttons, make("p", "ext-dim", "Press Add to Chrome there."), fold);
+    };
+    shown = mine;
+    mine.arrange();
     paintAdding();
     refresh();
   }
@@ -269,12 +288,13 @@ span.ext-icon { display: inline-flex; align-items: center; justify-content: cent
     shown = null;
   }
 
-  // Another profile: its own extensions.
-  window.addEventListener("ducky-profiles", () => {
-    if (!shown || shown.owner === profile.id) return;
-    shown.owner = profile.id;
-    shown.rows.replaceChildren();
-    refresh();
+  // What the app can do may be known only now.
+  window.addEventListener("ducky-profiles", () => { if (shown) shown.arrange(); });
+
+  // One was added on the store's page, switched or removed elsewhere (ui/boot.js says it).
+  window.addEventListener("message", (ev) => {
+    const d = ev.data;
+    if (d && d.channel === BOOT && d.type === "extensions" && ev.source === parent) refresh();
   });
 
   /** The store page open in this window, the one looked at last, or "". */
@@ -322,6 +342,7 @@ span.ext-icon { display: inline-flex; align-items: center; justify-content: cent
     const turn = ++round;
     let rows;
     try {
+      if (!(await kitReady())) throw new Error("update UEFN Ducky first.");
       const all = await list();
       rows = all.length ? all.map((ext) => rowOf(ext, problems[ext.id])) : [make("p", "ext-dim", "No extensions yet.")];
     } catch (err) {
@@ -331,7 +352,6 @@ span.ext-icon { display: inline-flex; align-items: center; justify-content: cent
   }
 
   function rowOf(ext, problem) {
-    const owner = profile.id;
     const row = make("div", "ext-row");
     row.dataset.extension = ext.id;
     const about = make("div", "ext-about");
@@ -346,7 +366,7 @@ span.ext-icon { display: inline-flex; align-items: center; justify-content: cent
       for (const el of row.querySelectorAll("button, input")) el.disabled = true;
       let wrong = "";
       try {
-        await ask(action, { id: ext.id, ...params }, owner);
+        await ask(action, { id: ext.id, ...params });
       } catch (err) {
         wrong = err.message === "cancelled" ? no : err.message;
       }
@@ -365,13 +385,11 @@ span.ext-icon { display: inline-flex; align-items: center; justify-content: cent
     buttons.append(button("Remove", () => change("extension_remove")));
     about.append(buttons);
 
-    const on = make("input", "ext-on");
-    on.type = "checkbox";
-    on.setAttribute("role", "switch");
-    on.setAttribute("aria-label", nameOf(ext) + " on");
-    on.checked = !!ext.on;
-    on.addEventListener("change", () => change("extension_set", { on: on.checked }));
-    row.append(iconOf(ext), about, on);
+    // A refusal draws the row anew, as the app has it: the switch is back where it was.
+    const on = DuckyKit.toggle({ label: "", value: !!ext.on, onChange: (now) => change("extension_set", { on: now }) });
+    on.el.classList.add("ext-on");
+    on.el.setAttribute("aria-label", nameOf(ext) + " on");
+    row.append(iconOf(ext), about, on.el);
     return row;
   }
 

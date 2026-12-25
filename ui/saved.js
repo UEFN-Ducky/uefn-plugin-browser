@@ -37,10 +37,30 @@ function saveWindow() {
   parent.postMessage({ channel: BOOT, type: "window-state", tab: myTab, value }, "*");
 }
 
-function note(text) {
-  const el = document.getElementById("savenote");
-  el.textContent = text;
-  el.title = text;
+const NOTE_SHOW_MS = 20000;
+/** One line above the page. It takes room from the page: a native page hides what is under it. */
+const noteLine = document.createElement("div");
+let noteTimer = 0;
+const oldNote = document.getElementById("savenote"); // it had its place in the tab strip
+if (oldNote) oldNote.remove();
+noteLine.id = "savenote";
+noteLine.setAttribute("role", "status");
+els.content.before(noteLine);
+
+/** Say `text` there, with a button when there is something to do ({label, run}); "" takes it away.
+ *  Without a button it goes by itself. */
+function note(text, action = null) {
+  clearTimeout(noteTimer);
+  if (!text && !noteLine.firstChild) return;
+  noteLine.replaceChildren();
+  if (text) {
+    const words = document.createElement("span");
+    words.textContent = text;
+    noteLine.append(words);
+    if (action) noteLine.append(noticeButton(action.label, action.run, false));
+    else noteTimer = setTimeout(() => note(""), NOTE_SHOW_MS);
+  }
+  placeAgain();
 }
 
 /** Another account's windows from now on. Its own pages stay (`keep`: they were opened while
@@ -52,6 +72,7 @@ async function accountChanged(keep) {
   note("");
   hideOver();
   if (!keep) {
+    shieldSent = false;
     hideOwn();
     const gone = tabs.splice(0).filter((t) => !t.asleep);
     activeTab = "";
@@ -80,24 +101,29 @@ function restoreTabs(saved, panes) {
   tabs.splice(0, tabs.length, ...all.values());
 }
 
-/** This window's saved pages (null: none). The sites the blocker is off for come along and go
- *  to the launcher before a page opens: it forgets them when Ducky closes. */
+/** This window's saved pages (null: none). A private window has none. */
 async function loadSaved() {
   const answer = await askBoot("load");
-  takeProfiles(answer);
-  // A private window has no saved pages; the shield list it still needs.
-  const saved = isPrivate ? null : answer.window;
-  setShield(answer.shield);
-  await sendShield();
-  return saved;
+  return isPrivate ? null : answer.window;
 }
 
-/** The saved pages couldn't be read at the start: until they can, ask again. */
-async function restoreLater(start = startNo, wait = 2000) {
-  if (restored || start !== startNo) return;
+/** When this window began to wait for its saved pages. */
+let waitingSince = 0;
+let restoreTimer = 0;
+let restoreTurn = 0; // "Try again" starts a new round: the one before it stops
+
+/** The saved pages aren't here yet: ask until they are. Nothing is said of it for a while, and
+ *  never where ui/boot.js doesn't run (a window of its own in an older app). `asked`: a question
+ *  already on its way. `guess`: the tab shown without knowing which one was on screen. */
+async function restoreLater(start = startNo, wait = 2000, asked = null, guess = "") {
+  clearTimeout(restoreTimer);
+  const turn = ++restoreTurn;
+  const stale = () => restored || start !== startNo || turn !== restoreTurn;
+  if (stale()) return;
+  if (!waitingSince) waitingSince = Date.now();
   try {
-    const saved = await loadSaved();
-    if (restored || start !== startNo) return;
+    const saved = await (asked || loadSaved());
+    if (stale()) return;
     restored = true;
     note("");
     restoreTabs(saved, []);
@@ -107,17 +133,74 @@ async function restoreLater(start = startNo, wait = 2000) {
     if (spare && !(spare.state || {}).can_back && !urlFocused) {
       if (activeTab === spare.id) activateTab(tabById(saved.active) ? saved.active : tabs[0].id);
       closeTab(spare.id);
+    } else if (guess && activeTab === guess && saved && saved.active !== guess && tabById(saved.active)) {
+      activateTab(saved.active);
     }
     renderTabs();
   } catch (err) {
-    if (start !== startNo) return;
-    note(err.message.replace(/\.?$/, ".") + " Your saved tabs come back by themselves.");
-    setTimeout(() => restoreLater(start, Math.min(wait * 1.5, 10000)), wait);
+    if (stale()) return;
+    if (helperHeard && Date.now() - waitingSince > SAY_AFTER_MS) {
+      note("Your saved tabs can't be opened yet. " + err.message.replace(/\.?$/, "."), {
+        label: "Try again",
+        run: () => {
+          note("");
+          restoreLater();
+        },
+      });
+    }
+    restoreTimer = setTimeout(() => restoreLater(start, Math.min(wait * 1.5, 10000), null, guess), wait);
   }
+}
+
+/* ── The first picture ── */
+
+/** Nothing half-drawn is shown before it, but nobody looks at an empty panel for longer. */
+const FIRST_PICTURE_MS = 300;
+const SAY_AFTER_MS = 30000;
+/** ui/boot.js said something: it runs in this window. */
+let helperHeard = false;
+
+const firstStyle = document.createElement("style");
+firstStyle.textContent = "#app.is-starting > #tabstrip, #app.is-starting > #toolbar { visibility: hidden; }";
+document.head.append(firstStyle);
+els.app.classList.add("is-starting");
+setTimeout(firstPicture, FIRST_PICTURE_MS);
+
+function firstPicture() {
+  els.app.classList.remove("is-starting");
+}
+
+/** The page that was on screen when the window went away, if the app can tell: the one it shows,
+ *  or the only one it hid itself (a page hidden for another tab says something else). */
+function shownPane(panes) {
+  const mine = panes.filter((p) => p.visible);
+  if (!mine.length) mine.push(...panes.filter((p) => /^(covered_by|ui_cover|panel_hidden|tab_off_screen)/.test(p.hidden_why || "")));
+  if (panes.length === 1) return panes[0];
+  return mine.length === 1 ? mine[0] : null;
+}
+
+/** The pages still open in the app (this window moved, or only this page loaded again), drawn as
+ *  they are. An open without an address loads nothing: it brings the page into this window. */
+function drawOpen(panes, id) {
+  restoreTabs(null, panes);
+  for (const t of tabs) if (!t.asleep) call("browser.open", { tab: t.id, url: "" }).catch(() => {});
+  activateTab(id);
+  firstPicture();
 }
 
 let adoptAsked = false;
 let startedOnce = false; // boot() showed this window's first page
+
+function started() {
+  startedOnce = true;
+  firstPicture();
+  askAdopt();
+  // Second tick after layout — first rect is often 0×0 and left the pane invisible.
+  requestAnimationFrame(() => {
+    placeAgain();
+    setTimeout(placeAgain, 100);
+  });
+}
 
 async function boot(attempt, since = Date.now(), start = ++startNo) {
   try {
@@ -125,51 +208,63 @@ async function boot(attempt, since = Date.now(), start = ++startNo) {
     closeSiteInfo();
     // Lift any stuck cover from a previous tab session.
     if (uiCovered) setUiCover(false);
-    await loadPrefs();
+    if (!attempt) waitingSince = since;
+    const prefs = loadPrefs();
     // Reload / remount: reattach to the page tabs still open on the host.
     const open = await call("browser.tabs", {});
     if (open && open.ok === false) throw new Error(open.error || "browser panes unavailable");
+    if (start !== startNo) return;
     if (open && typeof open.tab === "string" && open.tab) setMyTab(open.tab);
     const there = ((open && open.panes) || []).filter((p) => TAB_ID.test(subOf(p.pane_id)));
     // An extension's window left from before the reload: its frame here is gone.
     if (there.some((p) => subOf(p.pane_id) === EXTENSION_PANE)) call("browser.close", { tab: EXTENSION_PANE }).catch(() => {});
     const panes = there.filter((p) => subOf(p.pane_id) !== EXTENSION_PANE);
     panes.sort((a, b) => (subOf(a.pane_id) < subOf(b.pane_id) ? -1 : 1));
-    if (!restored) {
-      let saved = null;
-      let why = "";
-      try {
-        if (myTab) saved = await within(since + RESTORE_WAIT_MS - Date.now(), loadSaved());
-        else why = "no tab"; // an app before `browser.tabs` named it: loadTab learns it
-      } catch (err) {
-        // Not "nothing saved": asked again, then the Browser starts without them (restoreLater).
-        if (Date.now() - since < RESTORE_WAIT_MS) throw err;
-        why = err.message;
-      }
-      if (start !== startNo) return;
-      restored = !why;
-      const had = !!activeTab;
-      restoreTabs(saved, panes);
-      if (!tabs.length) {
-        const id = openTab(homepage || HOMEPAGE_DEFAULT);
-        if (why) filler = id;
-      } else if (had) {
-        renderTabs();
-      } else {
-        const shown = panes.find((p) => p.visible);
-        const pick = (shown && subOf(shown.pane_id)) || (saved && tabById(saved.active) ? saved.active : tabs[tabs.length - 1].id);
-        for (const t of tabs) if (!t.asleep) call("browser.open", { tab: t.id, url: "" }).catch(() => {});
-        activateTab(pick);
-      }
-      if (why && myTab) restoreLater();
+    if (restored) {
+      await prefs;
+      return started();
     }
-    startedOnce = true;
-    askAdopt();
-    // Second tick after layout — first rect is often 0×0 and left the pane invisible.
-    requestAnimationFrame(() => {
-      placeAgain();
-      setTimeout(placeAgain, 100);
-    });
+    const asked = myTab ? loadSaved() : null; // an app before `browser.tabs` named it: loadTab learns it
+    if (asked) asked.catch(() => {});
+    if (panes.length && !activeTab) {
+      for (const p of panes) shieldKnown.add(subOf(p.pane_id));
+      const shown = shownPane(panes);
+      const saved = shown || !asked ? null : await within(FIRST_PICTURE_MS, asked).catch(() => null);
+      if (start !== startNo) return;
+      if (!activeTab) {
+        const known = panes.some((p) => saved && subOf(p.pane_id) === saved.active) ? saved.active : "";
+        const id = shown ? subOf(shown.pane_id) : known || subOf(panes[panes.length - 1].pane_id);
+        drawOpen(panes, id);
+        started();
+        if (asked) restoreLater(start, 2000, asked, shown || known ? "" : id);
+        return;
+      }
+    }
+    await prefs;
+    let saved = null;
+    let why = "";
+    try {
+      if (asked) saved = await within(since + RESTORE_WAIT_MS - Date.now(), asked);
+      else why = "no tab";
+    } catch (err) {
+      // Not "nothing saved": asked again, then the Browser starts without them (restoreLater).
+      if (Date.now() - since < RESTORE_WAIT_MS) throw err;
+      why = err.message;
+    }
+    if (start !== startNo) return;
+    restored = !why;
+    const had = !!activeTab;
+    restoreTabs(saved, panes);
+    if (!tabs.length) {
+      const id = openTab(homepage || HOMEPAGE_DEFAULT);
+      if (why) filler = id;
+    } else if (had) {
+      renderTabs();
+    } else {
+      activateTab(saved && tabById(saved.active) ? saved.active : tabs[tabs.length - 1].id);
+    }
+    if (why && myTab) restoreLater(start);
+    started();
   } catch (err) {
     if (start !== startNo) return;
     if (attempt < 20) {
@@ -182,3 +277,31 @@ async function boot(attempt, since = Date.now(), start = ++startNo) {
     }
   }
 }
+
+/* ── What ui/boot.js says without being asked ── */
+
+/** Pages the app opened with the blocker's list already known: they need no second load. */
+const shieldKnown = new Set();
+let shieldSent = false;
+
+/** The sites the blocker is off for go to the launcher, which forgets them when Ducky closes. A
+ *  page of such a site that was faster than the list loads once more, now with the blocker off. */
+async function startShield(off) {
+  const late = shieldSent ? [] : tabs.filter((t) => !t.asleep && !isOwn(t) && !shieldKnown.has(t.id)).map((t) => t.id);
+  shieldSent = true;
+  setShield(off);
+  await Promise.race([sendShield(), new Promise((done) => setTimeout(done, SHIELD_WAIT_MS))]);
+  for (const id of late) {
+    const t = tabById(id);
+    if (t && !t.asleep && shieldOff.includes(hostnameOf(t.url).toLowerCase())) {
+      call("browser.command", { tab: id, command: "reload" }).catch(() => {});
+    }
+  }
+}
+
+window.addEventListener("message", (ev) => {
+  const d = ev.data;
+  if (!d || d.channel !== BOOT || ev.source !== parent) return;
+  helperHeard = true;
+  if (d.type === "shield" && d.start === true) startShield(d.off);
+});

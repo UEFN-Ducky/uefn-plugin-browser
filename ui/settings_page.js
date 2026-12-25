@@ -2,64 +2,75 @@
 
 /* ── ducky://settings: the Browser's settings, a page in a tab. Every change counts at once. ── */
 
+let kitAsked = null;
+/** Ducky's own controls (window.DuckyKit), true once they are here. An app without them: false. */
+function kitReady() {
+  if (window.DuckyKit) return Promise.resolve(true);
+  if (!kitAsked) {
+    kitAsked = new Promise((done) => {
+      let tag = document.querySelector('script[src*="_kit/ducky.js"]');
+      if (!tag) {
+        tag = document.createElement("script");
+        tag.src = "../../_kit/ducky.js";
+        document.head.append(tag);
+      }
+      const over = () => done(!!window.DuckyKit);
+      tag.addEventListener("load", over);
+      tag.addEventListener("error", over);
+      setTimeout(over, 5000); // it may have loaded before anybody listened
+    });
+  }
+  return kitAsked;
+}
+kitReady();
+
 (() => {
   const style = document.createElement("style");
   style.textContent = `
-#settings-page { display: flex; align-items: flex-start; min-height: 100%; background: var(--bg); color: var(--text);
+#settings-page { display: flex; align-items: flex-start; min-height: 100%; background: var(--bg); color: var(--fg);
   font-size: 13px; line-height: 1.45; }
 #settings-page [hidden] { display: none !important; }
 #settings-page nav { position: sticky; top: 0; flex: 0 0 190px; display: flex; flex-direction: column; gap: 2px; padding: 20px 10px; }
-#settings-page nav button { padding: 8px 12px; border: none; border-radius: 8px; background: transparent;
-  color: var(--text-dim); font: inherit; text-align: left; white-space: nowrap; cursor: pointer; }
-#settings-page nav button:hover { background: rgba(255, 255, 255, 0.05); color: var(--text); }
-#settings-page nav button[aria-current] { background: rgba(245, 196, 81, 0.12); color: var(--accent); }
+#settings-page nav button { display: flex; align-items: center; gap: 9px; padding: 8px 12px; border: none; border-radius: 8px; background: transparent;
+  color: var(--fg-dim); font: inherit; text-align: left; white-space: nowrap; cursor: pointer; }
+#settings-page nav button:hover { background: var(--bg-hover); color: var(--fg); }
+#settings-page nav button[aria-current] { background: var(--tab-active); color: var(--accent); }
 .sp-main { flex: 1 1 auto; min-width: 0; max-width: 680px; padding: 20px 24px 32px; }
 .sp-main h1 { margin: 0 0 14px; font-size: 18px; font-weight: 600; }
-.sp-part { margin: 0 0 14px; padding: 14px 16px; border: 1px solid var(--border); border-radius: 10px; background: var(--toolbar-bg); }
+.sp-part { margin: 0 0 14px; padding: 14px 16px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel-header); }
 .sp-part h2 { margin: 0 0 10px; font-size: 13px; font-weight: 600; }
-.sp-hint { margin: 0 0 8px; font-size: 12px; color: var(--text-dim); }
+.sp-hint { margin: 0 0 8px; font-size: 12px; color: var(--fg-dim); }
 .sp-hint:last-child { margin-bottom: 0; }
 .sp-hint:empty { display: none; }
-.sp-now { margin-top: 10px; color: var(--text); }
+.sp-now { margin-top: 10px; color: var(--fg); }
 .sp-note { margin: 0 0 8px; font-size: 12px; color: var(--accent); }
 .sp-field { display: flex; flex-direction: column; gap: 5px; margin: 0 0 12px; font-size: 12px; }
 .sp-field:last-child { margin-bottom: 0; }
-.sp-field > span { color: var(--text-dim); }
-.sp-check { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; cursor: pointer; }
-.sp-check input { flex: none; margin: 0; }
+.sp-field > span { color: var(--fg-dim); }
 .sp-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 0 8px; }
 .sp-row > span { min-width: 0; overflow-wrap: anywhere; }
 .sp-input { width: 100%; min-width: 0; height: 30px; padding: 0 10px; border: 1px solid var(--border); border-radius: 6px;
   background: var(--input-bg); color: inherit; font: inherit; }
-.sp-input option { background: #1a1a1e; }
 .sp-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .sp-btn { flex: 0 0 auto; padding: 6px 12px; border: 1px solid var(--border); border-radius: 6px;
-  background: rgba(255, 255, 255, 0.04); color: inherit; font: inherit; font-size: 12px; cursor: pointer; }
-.sp-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.09); }
+  background: var(--btn-bg); color: inherit; font: inherit; font-size: 12px; cursor: pointer; }
+.sp-btn:hover:not(:disabled) { background: var(--btn-hover); }
 .sp-btn:disabled { opacity: 0.5; cursor: default; }
-.sp-btn.danger { border-color: rgba(255, 100, 100, 0.35); color: var(--insecure); }
+.sp-btn.danger { border-color: var(--red); color: var(--red); }
 .sp-say { min-height: 18px; margin: 0; font-size: 12px; color: var(--accent); }
 .sp-kv { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 6px; font-size: 12px; }
-.sp-kv span { flex-shrink: 0; color: var(--text-dim); }
+.sp-kv span { flex-shrink: 0; color: var(--fg-dim); }
 .sp-kv strong { font-weight: 600; text-align: right; overflow-wrap: anywhere; }
-.sp-list { margin: 8px 0; padding-left: 18px; font-size: 12px; color: var(--text-dim); }
+.sp-list { margin: 8px 0; padding-left: 18px; font-size: 12px; color: var(--fg-dim); }
 .sp-list:empty { display: none; }
-.sp-mono { margin: 0 0 6px; font-family: ui-monospace, Consolas, monospace; font-size: 11px; word-break: break-all; color: var(--text-dim); }
+.sp-mono { margin: 0 0 6px; font-family: ui-monospace, Consolas, monospace; font-size: 11px; word-break: break-all; color: var(--fg-dim); }
 .sp-mono:empty { display: none; }
 .sp-visit { display: flex; flex-direction: column; gap: 2px; width: 100%; padding: 8px 4px; border: none;
   border-bottom: 1px solid var(--border); background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-.sp-visit:hover { background: rgba(255, 255, 255, 0.05); }
+.sp-visit:hover { background: var(--bg-hover); }
 .sp-visit span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sp-visit-url { font-size: 11px; color: var(--text-dim); }
+.sp-visit-url { font-size: 11px; color: var(--fg-dim); }
 .sp-visits { margin-bottom: 12px; }
-.sp-profile { padding: 0 0 14px; margin: 0 0 14px; border-bottom: 1px solid var(--border); }
-.sp-profile-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.sp-profile-top .sp-input { flex: 1 1 140px; width: auto; }
-.sp-profile-top .sp-hint { margin: 0; }
-.sp-face { flex: 0 0 auto; width: 28px; height: 28px; border-radius: 50%; color: #111; font-weight: 600; line-height: 28px; text-align: center; }
-.sp-colors { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; padding-left: 36px; }
-.sp-color { width: 20px; height: 20px; padding: 0; border: none; border-radius: 50%; cursor: pointer; }
-.sp-color[aria-pressed="true"] { outline: 2px solid var(--text); outline-offset: 2px; }
 #settings-page button:focus-visible, .sp-input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 @media (max-width: 639px) {
   #settings-page { flex-direction: column; align-items: stretch; }
@@ -75,28 +86,29 @@
   const HISTORY_SHOWN = 200;
   const CLEAR_TAB = "xclear";
   const CLEAR_WAIT_MS = 8000;
-  /** The same as in ui/boot.js, which gives a new profile the first one that is free. */
-  const COLORS = ["#f5c451", "#5b9dff", "#6dcea0", "#b48cff", "#ff7a7a", "#ff9f5a", "#4fd0d8", "#f08cc8"];
 
+  /** `icon`: the inside of a 24 x 24 line drawing. */
   const SECTIONS = [
-    { id: "profiles", title: "Profiles", draw: drawProfiles, there: () => has("profiles") },
     { id: "extensions", title: "Extensions", draw: drawExtensions,
-      there: () => has("extensions") && typeof extensionSettings !== "undefined" },
-    { id: "logins", title: "Logins", draw: (view) => drawParts(view, [loginsPart(view)]) },
-    { id: "agents", title: "Agents", draw: (view) => drawParts(view, [duckyLoginsPart(view), sitesPart(view)]) },
-    { id: "privacy", title: "Privacy and data", draw: drawPrivacy },
-    { id: "search", title: "Home and search", draw: drawSearch },
-    { id: "history", title: "History", draw: drawHistory },
-    { id: "about", title: "About", draw: drawAbout },
+      there: () => has("extensions") && typeof extensionSettings !== "undefined",
+      icon: '<path d="M4 8h4.6a2.5 2.5 0 1 1 4.8 0H18v4.6a2.5 2.5 0 1 1 0 4.8V21H4v-4.1a2.4 2.4 0 1 0 0-4.8z"/>' },
+    { id: "logins", title: "Logins", draw: (view) => drawParts(view, [loginsPart(view)]),
+      icon: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 018 0v3"/>' },
+    { id: "agents", title: "Agents", draw: drawAgents,
+      icon: '<rect x="4" y="9" width="16" height="11" rx="2"/><path d="M12 9V4M9 14v1M15 14v1"/>' },
+    { id: "privacy", title: "Privacy and data", draw: drawPrivacy, icon: '<path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z"/>' },
+    { id: "search", title: "New tab and search", draw: drawSearch, icon: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>' },
+    { id: "history", title: "History", draw: drawHistory, icon: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>' },
+    { id: "about", title: "About", draw: drawAbout, icon: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8v.01"/>' },
   ];
-  /** What the sections were called while the settings were a box over the Browser. */
-  const OLD_NAMES = { general: "search", site: "about", security: "about" };
+  /** What the sections were called before. */
+  const OLD_NAMES = { general: "search", site: "about", security: "about", profiles: "logins" };
 
   let page = null; // { root, el, nav, main } while the settings are on screen
-  let view = null; // the section shown: { id, box, say, leave: [], onProfiles, onShield }
+  let view = null; // the section shown: { id, box, say, leave: [], onShield }
   let wanted = "";
 
-  /** A profile or an extension belongs to no private window: nothing of that one is kept. */
+  /** An extension belongs to no private window: nothing of that one is kept. */
   function has(feature) {
     return !isPrivate && Array.isArray(features) && features.includes(feature);
   }
@@ -189,8 +201,11 @@
     const nav = el("nav");
     nav.setAttribute("aria-label", "Settings");
     for (const s of SECTIONS) {
-      const b = el("button", "", s.title);
+      const b = el("button");
       b.type = "button";
+      b.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"' +
+        ' stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + s.icon + "</svg>";
+      b.append(s.title);
       b.dataset.section = s.id;
       b.addEventListener("click", () => {
         setAddress(s.id);
@@ -247,7 +262,14 @@
     box.id = "sp-" + section.id;
     view = { id: section.id, box, say: (text) => { line.textContent = text || ""; }, leave: [] };
     page.main.replaceChildren(el("h1", "", section.title), box, line);
-    section.draw(view);
+    const mine = view;
+    const draw = (there) => {
+      if (view !== mine) return;
+      if (there) section.draw(mine);
+      else box.append(el("p", "sp-hint", "Update UEFN Ducky to change these settings."));
+    };
+    if (window.DuckyKit) draw(true);
+    else kitReady().then(draw);
     paintNav();
     const now = page.nav.querySelector("[aria-current]");
     if (now && now.scrollIntoView) now.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -274,7 +296,6 @@
     // What the app can do may be known only now: a section asked for before is there then.
     if (!view || resolve(wanted).id !== view.id) return go(wanted);
     paintNav();
-    if (view.onProfiles) view.onProfiles();
   });
 
   window.addEventListener("message", (ev) => {
@@ -291,122 +312,9 @@
     });
   }
 
-  /* ── Profiles ── */
-
-  function drawProfiles(on) {
-    const box = part("", "profiles");
-    const list = el("div");
-    const rows = new Map();
-    let fresh = "";
-    box.append(el("p", "sp-hint", "Each profile has its own windows, logins, history and extensions."), list);
-    on.box.append(box);
-
-    function change(id, patch) {
-      const p = profiles.find((x) => x.id === id);
-      if (!p) return Promise.resolve(true);
-      const before = { name: p.name, color: p.color };
-      // Known here at once: a color pressed right after a new name would send the old name along.
-      Object.assign(p, patch);
-      return askBoot("profile", { op: "change", id, name: p.name, color: p.color }).then(() => {
-        on.say("");
-        return true;
-      }, (err) => {
-        for (const key of Object.keys(patch)) if (p[key] === patch[key]) p[key] = before[key];
-        on.say("The profile couldn't be changed: " + err.message);
-        return false;
-      });
-    }
-
-    function row(id) {
-      const r = { el: el("div", "sp-profile"), face: el("span", "sp-face"), name: el("input", "sp-input"),
-        here: el("span", "sp-hint", "This window"), colors: el("div", "sp-colors") };
-      r.el.dataset.profile = id;
-      r.face.setAttribute("aria-hidden", "true");
-      r.name.type = "text";
-      r.name.maxLength = 40;
-      r.name.setAttribute("aria-label", "Profile name");
-      r.setName = keepText(r.name, on, (name) => {
-        if (name) return change(id, { name });
-        r.name.value = (profiles.find((x) => x.id === id) || {}).name || "";
-        return undefined;
-      });
-      r.open = button("Open", () => {
-        askBoot("profile", { op: "open", id }).catch((err) => on.say("The profile couldn't be opened: " + err.message));
-      });
-      const top = el("div", "sp-profile-top");
-      top.append(r.face, r.name, r.here, r.open);
-      if (id) top.append(button("Remove", (b) => remove(id, b), "danger")); // the main one stays
-      r.el.append(top, r.colors);
-      return r;
-    }
-
-    function paintColors(r, p) {
-      const mine = String(p.color || "").toLowerCase();
-      const all = !mine || COLORS.includes(mine) ? COLORS : [mine, ...COLORS.slice(1)];
-      // The circles stay while they can: the one pressed keeps the keyboard's focus.
-      if (r.all !== all.join()) {
-        r.all = all.join();
-        r.colors.replaceChildren(...all.map((color, i) => {
-          const b = el("button", "sp-color");
-          b.type = "button";
-          b.dataset.color = color;
-          b.style.background = color;
-          b.setAttribute("aria-label", "Color " + (i + 1));
-          b.addEventListener("click", () => change(p.id, { color }));
-          return b;
-        }));
-      }
-      for (const b of r.colors.children) b.setAttribute("aria-pressed", String(b.dataset.color === mine));
-    }
-
-    // A row stays while its profile does: a name being typed isn't lost when another one changes.
-    function paint() {
-      const all = Array.isArray(profiles) ? profiles : [];
-      for (const [id, r] of rows) {
-        if (all.some((p) => p.id === id)) continue;
-        r.el.remove();
-        rows.delete(id);
-      }
-      all.forEach((p, i) => {
-        if (!rows.has(p.id)) rows.set(p.id, row(p.id));
-        const r = rows.get(p.id);
-        const here = !!profile && profile.id === p.id;
-        r.setName(p.name || "");
-        r.face.textContent = (p.name || "?").trim().charAt(0).toUpperCase();
-        r.face.style.background = p.color || COLORS[0];
-        r.here.hidden = !here;
-        r.open.hidden = here;
-        paintColors(r, p);
-        if (list.children[i] !== r.el) list.insertBefore(r.el, list.children[i] || null);
-      });
-      if (fresh && rows.has(fresh)) {
-        rows.get(fresh).name.focus();
-        rows.get(fresh).name.select();
-        fresh = "";
-      }
-    }
-
-    function remove(id, b) {
-      b.disabled = true;
-      askBoot("profile", { op: "remove", id }).then(
-        () => on.say(""),
-        (err) => on.say(err.message === "cancelled" ? "Nothing was removed." : "The profile couldn't be removed: " + err.message),
-      ).then(() => { b.disabled = false; });
-    }
-
-    box.append(button("Add a profile", (b) => {
-      let n = 2;
-      while (profiles.some((p) => p.name === "Profile " + n)) n += 1;
-      const color = COLORS.find((c) => !profiles.some((p) => p.color === c)) || COLORS[0];
-      b.disabled = true;
-      askBoot("profile", { op: "add", name: "Profile " + n, color }).then((d) => {
-        on.say("");
-        fresh = (d.profile && d.profile.id) || "";
-        paint();
-      }, (err) => on.say("The profile couldn't be added: " + err.message)).then(() => { b.disabled = false; });
-    }));
-    on.onProfiles = paint;
-    paint();
+  function drawAgents(on) {
+    on.box.append(el("p", "sp-hint", "Agents only see tabs you turn on or they opened."));
+    drawParts(on, [duckyLoginsPart(on), sitesPart(on)]);
   }
 
   /* ── Extensions: ui/extensions.js draws them ── */
@@ -423,14 +331,6 @@
     { value: "lock", label: "Keep them, and lock them with Windows Hello while Ducky is closed" },
     { value: "private", label: "Private: forget them when the Browser closes" },
   ];
-
-  function check(type, label) {
-    const row = el("label", "sp-check");
-    const box = el("input");
-    box.type = type;
-    row.append(box, label);
-    return { row, box };
-  }
 
   /** What is true now, from the saved choice and the app's own state. */
   function nowLine(saved, st) {
@@ -465,27 +365,20 @@
     let st = {};
     let busy = false;
     const box = part("How your logins are kept", "logins");
-    const radios = {};
     const lockWhy = el("p", "sp-hint");
     const line = el("p", "sp-hint sp-now");
     const extra = el("p", "sp-hint");
-    const session = check("checkbox", "Stay signed in on sites that forget me");
+    const session = DuckyKit.toggle({ label: "Stay signed in on sites that forget me", value: settings.keepSession !== false,
+      onChange: async (on) => { if (!(await keep("keepSession", on, say))) session.set(!on); } });
     const sessionRow = el("div");
     const forgetRow = el("div", "sp-row");
     box.hidden = true; // until the app answers: an older one doesn't have it
-    session.box.checked = settings.keepSession !== false;
-    sessionRow.append(session.row, el("p", "sp-hint", "Not for banks and account pages."));
+    sessionRow.append(session.el, el("p", "sp-hint", "Not for banks and account pages."));
 
-    for (const c of LOGIN_CHOICES) {
-      const choice = check("radio", c.label);
-      choice.box.name = "sp-logins";
-      choice.box.value = c.value;
-      choice.box.checked = c.value === saved;
-      choice.box.addEventListener("change", () => { if (choice.box.checked) pick(c.value); });
-      radios[c.value] = choice.box;
-      box.append(choice.row);
-      if (c.value === "lock") box.append(lockWhy);
-    }
+    const picker = DuckyKit.choices({ label: "How your logins are kept", options: LOGIN_CHOICES, value: saved, onChange: pick });
+    const radios = {};
+    [...picker.el.querySelectorAll('[role="radio"]')].forEach((b, i) => { radios[LOGIN_CHOICES[i].value] = b; });
+    box.append(picker.el, lockWhy);
     const lockNow = button("Lock now", async (b) => {
       b.disabled = true;
       const res = await askLogins("lock");
@@ -517,7 +410,7 @@
       const hello = typeof st.hello === "string" ? st.hello : "";
       radios.keep.disabled = radios.private.disabled = busy;
       radios.lock.disabled = busy || !!hello;
-      radios.lock.parentNode.style.opacity = hello ? "0.55" : "";
+      radios.lock.style.opacity = hello ? "0.55" : "";
       if (hello) lockWhy.textContent = hello;
       lockWhy.hidden = !lockWhy.textContent;
       line.textContent = box.dataset.ready ? nowLine(saved, st) : "";
@@ -540,12 +433,13 @@
           forget.disabled = false;
         }
       }
-      radios[saved].checked = true;
+      picker.set(saved);
       paint();
     }
 
     // The lock counts only once Windows Hello made its key; otherwise the old choice comes back.
     async function pick(value) {
+      if (busy || (value === "lock" && st.hello)) return picker.set(saved); // the arrow keys reach those too
       lockWhy.textContent = "";
       if (value !== "lock" || st.vault === "open" || st.vault === "locked") return choose(value);
       busy = true;
@@ -568,10 +462,6 @@
       paint();
     }
 
-    session.box.addEventListener("change", async () => {
-      const on = session.box.checked;
-      if (!(await keep("keepSession", on, say))) session.box.checked = !on;
-    });
     paint();
     return { el: box, ready: refresh() };
   }
@@ -596,9 +486,9 @@
     return time + " " + (days === 0 ? "today" : days === 1 ? "tomorrow" : dayWords(t));
   }
 
-  function lineWith(text, label, press) {
+  function lineWith(text, label, press, cls = "") {
     const row = el("div", "sp-row");
-    row.append(el("span", "", text), button(label, press));
+    row.append(el("span", "", text), button(label, press, cls));
     return row;
   }
 
@@ -734,6 +624,35 @@
   };
   let clearing = false;
 
+  /** Before 1.0.58 the Browser had profiles, each with logins of its own. Those stay on this PC
+   *  until the person deletes them here. */
+  function drawOldLogins(on, box) {
+    const rows = el("div");
+    rows.dataset.part = "old-logins";
+    box.append(rows);
+
+    async function refresh() {
+      let old = [];
+      try {
+        old = (await askBoot("profile", { op: "old" })).profiles || [];
+      } catch (_) {
+        // Can't be read yet: the row comes with the next look at this page.
+      }
+      rows.replaceChildren(...old.map((p) => lineWith("Logins of an old profile (" + (p.name || "no name") + ")", "Delete", async (b) => {
+        b.disabled = true;
+        try {
+          await askBoot("profile", { op: "remove", id: p.id });
+        } catch (err) {
+          b.disabled = false;
+          return on.say(err.message === "cancelled" ? "Nothing was deleted." : "These logins couldn't be deleted: " + err.message);
+        }
+        on.say("The logins of " + (p.name || "the old profile") + " were deleted.");
+        return refresh();
+      }, "danger")));
+    }
+    refresh();
+  }
+
   function drawPrivacy(on) {
     drawShield(on);
     const box = part("What the Browser keeps", "data");
@@ -746,6 +665,7 @@
       actions.append(b);
     }
     box.append(disk, el("p", "sp-hint", "Clear all takes the cache, the cookies and the history."), actions);
+    drawOldLogins(on, box);
     on.box.append(box);
 
     /** 0: the app has only just begun to count, so ask once more in a moment. */
@@ -761,7 +681,7 @@
     const box = part("Ads and trackers", "shield");
     const rows = el("div");
     box.append(el("p", "sp-hint", "The Browser blocks ads and trackers on every site. " +
-      "If a site doesn't work right, the shield beside the address turns the blocker off there."), rows);
+      "If a site doesn't work right, turn it off there: the Browser's menu, Block ads here."), rows);
     on.box.append(box);
 
     function paint() {
@@ -818,7 +738,7 @@
     let res;
     try {
       const close = await standIn();
-      res = await app("browser_clear_browsing_data", ...(has("profiles") && profile ? [kind, profile.id] : [kind]));
+      res = await app("browser_clear_browsing_data", kind);
       close();
     } finally {
       clearing = false;
@@ -839,7 +759,7 @@
     say(CLEARED[kind]);
   }
 
-  /* ── Home and search ── */
+  /* ── New tab and search ── */
 
   function field(label, control) {
     const row = el("label", "sp-field");
@@ -847,16 +767,19 @@
     return row;
   }
 
-  function select(id, options, value) {
-    const s = el("select", "sp-input");
-    s.id = id;
-    for (const [v, label] of options) {
-      const o = el("option", "", label);
-      o.value = v;
-      s.append(o);
-    }
-    s.value = value;
-    return s;
+  /** One of a few, in a list. `save` keeps the pick; when it can't, the one before comes back.
+   *  No <label> around it: a press on a row would open the list again. */
+  function pickField(id, label, options, value, save) {
+    let kept = value;
+    const list = DuckyKit.dropdown({ label, options: options.map(([v, words]) => ({ value: v, label: words })), value,
+      onChange: async (v) => {
+        if (await save(v)) kept = v;
+        else list.set(kept);
+      } });
+    list.el.id = id;
+    const row = el("div", "sp-field");
+    row.append(el("span", "", label), list.el);
+    return row;
   }
 
   function drawSearch(on) {
@@ -872,9 +795,6 @@
       return keep("homepage", value || HOMEPAGE_DEFAULT, on.say);
     });
 
-    const engine = select("sp-engine",
-      [["duckduckgo", "DuckDuckGo"], ["google", "Google"], ["bing", "Bing"], ["custom", "Custom URL template"]],
-      text("searchEngine") || "duckduckgo");
     const custom = el("input", "sp-input");
     custom.id = "sp-custom";
     custom.type = "text";
@@ -882,31 +802,27 @@
     custom.placeholder = "https://example.com/search?q=%s";
     custom.value = text("searchCustom");
     const customRow = field("Search URL (use %s)", custom);
-    const showCustom = () => { customRow.hidden = engine.value !== "custom"; };
+    const showCustom = (engine) => { customRow.hidden = engine !== "custom"; };
+    const engineNow = text("searchEngine") || "duckduckgo";
     keepText(custom, on, async (value) => {
       const kept = await keep("searchCustom", value, on.say);
       if (kept && value && !value.includes("%s")) on.say("Put %s where your words go. Until then DuckDuckGo searches.");
       return kept;
     });
-    let engineKept = engine.value;
-    engine.addEventListener("change", async () => {
-      showCustom();
-      if (await keep("searchEngine", engine.value, on.say)) engineKept = engine.value;
-      else engine.value = engineKept;
-      showCustom();
-    });
-    showCustom();
+    showCustom(engineNow);
+    const engine = pickField("sp-engine", "Search engine",
+      [["duckduckgo", "DuckDuckGo"], ["google", "Google"], ["bing", "Bing"], ["custom", "Custom URL template"]], engineNow,
+      async (value) => {
+        const kept = await keep("searchEngine", value, on.say);
+        if (kept) showCustom(value);
+        return kept;
+      });
 
     const hours = settings.sleepAfter === 4 || settings.sleepAfter === 0 ? settings.sleepAfter : 1;
-    const sleep = select("sp-sleep", [["1", "1 hour"], ["4", "4 hours"], ["0", "Never"]], String(hours));
-    let sleepKept = sleep.value;
-    sleep.addEventListener("change", async () => {
-      if (await keep("sleepAfter", Number(sleep.value), on.say)) sleepKept = sleep.value;
-      else sleep.value = sleepKept;
-    });
+    const sleep = pickField("sp-sleep", "Unload pages I haven't used for", [["1", "1 hour"], ["4", "4 hours"], ["0", "Never"]],
+      String(hours), (value) => keep("sleepAfter", Number(value), on.say));
 
-    box.append(field("Homepage", home), field("Search engine", engine), customRow,
-      field("Unload pages I haven't used for", sleep));
+    box.append(field("New tab page", home), engine, customRow, sleep);
     on.box.append(box);
   }
 
@@ -978,7 +894,7 @@
       const list = el("ul", "sp-list");
       list.append(...(Array.isArray(res.protections) ? res.protections : []).map((line) => el("li", "", String(line))));
       engine.append(list,
-        el("p", "sp-mono", res.user_data_dir ? "Profile: " + res.user_data_dir : ""),
+        el("p", "sp-mono", res.user_data_dir ? "Folder: " + res.user_data_dir : ""),
         el("p", "sp-mono", res.user_agent ? "User agent: " + res.user_agent : ""));
       engine.hidden = false;
     });

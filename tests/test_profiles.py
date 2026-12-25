@@ -1,218 +1,194 @@
-"""Profiles: windows, logins and history of their own, kept over a restart. An app that doesn't know
-them (`browser_runtime_info` names no such feature) shows none. Run on tests/fake_app.py."""
+"""The added profiles of before 1.0.58: their windows and history come to the others once, their logins
+stay on this PC until the person deletes them. Run on tests/fake_app.py."""
 
 from __future__ import annotations
 
 import re
 
-from fake_app import HOME, MAIN, ducky
+from fake_app import MAIN, ducky
 
 NEW_APP = {"browser_runtime_info": {"ok": True, "features": ["profiles", "extensions"]}, "browser_pane_logins": {"ok": True}}
-WORK = {"id": "work01", "name": "Work", "color": "#5b9dff"}
+WORK = {"id": "work01", "name": "Profile 2", "color": "#5b9dff"}
 WORK_TAB = f"{MAIN}~uwork01abcde"
-SAVED = {"profiles": {"v": 1, "main": {"name": "Personal", "color": "#f5c451"}, "added": [WORK]}}
+PROFILES = {"v": 1, "main": {"name": "Personal", "color": "#f5c451"}, "added": [WORK]}
+NORMAL = re.compile(rf"{re.escape(MAIN)}~[a-z0-9]{{6}}")
 SAID = "([type, params]) => askBoot(type, params).then((d) => d, (err) => ({ error: err.message }))"
+ROW = '[data-part="old-logins"] .sp-row'
 
 
-def _ask(app, type_: str, tab: str = MAIN, **params) -> dict:
+def _window(*urls: str, at: int = 1) -> dict:
+    tabs = [{"id": f"p{i}", "url": url, "title": url.split("//")[1].split(".")[0].upper()} for i, url in enumerate(urls)]
+    return {"tabs": tabs, "active": "p0", "at": at}
+
+
+def _saved(**more) -> dict:
+    return {
+        "profiles": PROFILES,
+        "windows": {"v": 1, "windows": {MAIN: _window("https://a.com", at=5),
+                                        WORK_TAB: _window("https://b.com", "https://c.com", "https://d.com")}},
+        "history": {"v": 1, "rows": [{"url": "https://a.com", "title": "A", "at": 30}, {"url": "https://both.com", "title": "Mine", "at": 10}]},
+        "history-work01": {"v": 1, "rows": [{"url": "https://b.com", "title": "B", "at": 20},
+                                            {"url": "https://both.com", "title": "Theirs", "at": 5}]},
+    } | more
+
+
+def _ask(app, type_: str, **params) -> dict:
     """What a Browser page hears when it asks ui/boot.js."""
-    return app.tab(tab).evaluate(SAID, [type_, {"tab": tab, **params}])
+    return app.tab().evaluate(SAID, [type_, params])
 
 
-def _load(app, tab: str = MAIN) -> dict:
-    return _ask(app, "load", tab)
+def _windows(app) -> dict[str, list[str]]:
+    return {tab: [t["url"] for t in w["tabs"]] for tab, w in app.saved("windows").get("windows", {}).items()}
 
 
-def _window(url: str, at: int = 1) -> dict:
-    return {"tabs": [{"id": "p0", "url": url, "title": url.split("//")[1].split(".")[0].upper()}], "active": "p0", "at": at}
+def _wait_moved(app) -> None:
+    app.wait_saved(lambda: app.saved("profiles").get("moved") is True, "the step")
 
 
-def _urls(app, key: str) -> list[str]:
-    return [r["url"] for r in app.saved(key).get("rows", [])]
+def _heads(app) -> list[str]:
+    app.page.click(".plugin-header-btn")
+    app.page.wait_for_selector(".browser-win-menu")
+    return app.page.eval_on_selector_all(".browser-win-head", "els => els.map(e => e.textContent)")
 
 
-def _hear(app, tab: str = MAIN) -> None:
-    """Keep what ui/boot.js tells that page from now on in `window.heard`."""
-    app.tab(tab).evaluate("""() => { window.heard = [];
-        addEventListener("message", (e) => { if (e.data.type === "profiles") window.heard.push(e.data); }); }""")
+def test_a_window_of_an_old_profile_comes_back_as_a_closed_one_like_the_others() -> None:
+    with ducky(api=NEW_APP, saved=_saved()) as app:
+        app.wait_strip(["*A"])
+        _wait_moved(app)
+        now = _windows(app)
+        assert now.pop(MAIN) == ["https://a.com"]
+        [(tab, urls)] = now.items()
+        assert NORMAL.fullmatch(tab) and urls == ["https://b.com", "https://c.com", "https://d.com"]
+
+        assert _heads(app) == ["Aopen", "B3 tabs, closed×"]
+        assert app.page.query_selector(".browser-win-profile") is None
+        app.page.click(".browser-win-head:has-text('closed')")
+        app.wait_strip(["*B", "C", "D"], tab)
 
 
-def test_a_new_browser_has_one_profile() -> None:
+def test_the_history_of_an_old_profile_joins_the_one_there_is() -> None:
+    with ducky(api=NEW_APP, saved=_saved()) as app:
+        _wait_moved(app)
+        rows = [(r["url"], r["title"]) for r in app.saved("history")["rows"]]
+        assert rows == [("https://a.com", "A"), ("https://b.com", "B"), ("https://both.com", "Mine")]
+        assert app.saved("history-work01")["rows"] == []
+        assert [r["url"] for r in _ask(app, "history")["rows"]] == ["https://a.com", "https://b.com", "https://both.com"]
+
+
+def test_the_step_runs_once_also_with_two_ducky_windows() -> None:
+    with ducky(api=NEW_APP, saved=_saved(), slow=60) as app:
+        other = app.another(f"{MAIN}~other1")
+        app.wait_strip(["*A"])
+        other.wait_strip(["*UEFNDUCKY"], f"{MAIN}~other1")
+        _wait_moved(app)
+        app.page.wait_for_timeout(1500)
+        assert sum(urls[:1] == ["https://b.com"] for urls in _windows(app).values()) == 1
+
+        app.disk.saves.clear()
+        app.restart()
+        app.wait_strip(["*A"])
+        app.page.wait_for_timeout(800)
+        assert "profiles" not in app.disk.saves and "history" not in app.disk.saves
+        assert sum(urls[:1] == ["https://b.com"] for urls in _windows(app).values()) == 1
+
+
+def test_locked_data_only_puts_the_step_off() -> None:
+    with ducky(api=NEW_APP, saved=_saved(), locked=True) as app:
+        app.wait_strip(["*UEFNDUCKY"])
+        assert WORK_TAB in _windows(app) and "moved" not in app.saved("profiles")
+        app.disk.locked = False
+        _wait_moved(app)
+        assert WORK_TAB not in _windows(app)
+
+
+def test_an_open_window_of_an_old_profile_closes_and_waits_in_the_list() -> None:
+    """The app opens its editor tabs again after a restart, under their old ids."""
+    with ducky(api=NEW_APP, saved=_saved(), tabs=(MAIN, WORK_TAB)) as app:
+        app.wait_strip(["*A"])
+        app.wait_saved(lambda: app.disk.tabs["main"] == [MAIN], "closing the old window")
+        assert _heads(app) == ["Aopen", "B3 tabs, closed×"]
+        app.page.wait_for_timeout(1500)
+        assert WORK_TAB not in _windows(app) and app.loaded(WORK_TAB) == []
+
+
+def test_moved_windows_are_never_the_ones_dropped_from_a_long_list() -> None:
+    many = {f"{MAIN}~old{i}": _window(f"https://n{i}.com", at=100 + i) for i in range(20)}
+    with ducky(api=NEW_APP, saved=_saved(windows={"v": 1, "windows": many | {WORK_TAB: _window("https://b.com")}})) as app:
+        app.wait_strip(["*UEFNDUCKY"])
+        _wait_moved(app)
+        app.go("a.com")
+        app.wait_saved(lambda: _windows(app).get(MAIN) == ["https://a.com"])
+        assert ["https://b.com"] in _windows(app).values()
+        assert any(head.startswith("B") for head in _heads(app))
+
+
+def test_nothing_is_written_for_someone_who_never_had_a_profile() -> None:
     with ducky(api=NEW_APP) as app:
         app.wait_strip(["*UEFNDUCKY"])
-        got = _load(app)
-        assert got["profile"]["id"] == "" and got["profile"]["name"] == "Personal"
-        assert re.fullmatch(r"#[0-9a-f]{6}", got["profile"]["color"])
-        assert got["profiles"] == [got["profile"]] and got["features"] == ["profiles", "extensions", "private"]
+        app.page.wait_for_timeout(800)
+        assert app.saved("profiles") == {} and "profiles" not in app.disk.saves
+        assert _ask(app, "profile", op="add").get("error")  # nobody makes one any more
+
+
+def test_pages_hear_nothing_of_profiles() -> None:
+    with ducky(api=NEW_APP, saved=_saved()) as app:
+        app.wait_strip(["*A"])
+        app.tab().wait_for_function("features.includes('extensions') && features.includes('private')")
+        assert app.tab().evaluate("features.includes('profiles')") is False
+        assert set(_ask(app, "load")) == {"channel", "id", "ok", "window"}
         assert len(app.asked("browser_runtime_info")) == 1  # once per start, however often a page loads
 
 
-def test_a_profile_is_added_and_renamed_and_every_page_hears_of_it() -> None:
+def _privacy(app):
+    tab = app.tab()
+    app.wait_strip(["*A"])
+    _wait_moved(app)
+    tab.evaluate("openSettings('privacy')")
+    return tab
+
+
+def test_the_logins_of_an_old_profile_stay_until_they_are_deleted() -> None:
+    with ducky(api=NEW_APP, saved=_saved()) as app:
+        tab = _privacy(app)
+        tab.wait_for_selector(ROW)
+        assert tab.inner_text(f"{ROW} span") == "Logins of an old profile (Profile 2)"
+
+        app.page.evaluate("window.__apiAnswers.browser_pane_logins = { ok: false, error: 'cancelled' }")
+        tab.click(f"{ROW} button")
+        tab.wait_for_function("document.querySelector('.sp-say').textContent === 'Nothing was deleted.'")
+        assert app.saved("profiles")["added"] == [WORK] and tab.is_enabled(f"{ROW} button")
+
+        app.page.evaluate("window.__apiAnswers.browser_pane_logins = { ok: true }")
+        tab.click(f"{ROW} button")
+        tab.wait_for_selector(ROW, state="detached")
+        assert app.asked("browser_pane_logins")[-1] == ["profile_remove", '{"profile":"work01"}']
+        assert app.saved("profiles")["added"] == []
+        assert ["https://b.com", "https://c.com", "https://d.com"] in _windows(app).values()  # its tabs stay
+
+
+def test_without_an_old_profile_there_is_no_row() -> None:
+    old_app = {"browser_runtime_info": {"ok": True, "engine": "x"}, "browser_pane_logins": {"ok": True}}
+    for api, saved in ((NEW_APP, {}), (old_app, {"profiles": PROFILES})):  # nothing there; an app that can't delete it
+        with ducky(api=api, saved=saved) as app:
+            app.wait_strip(["*UEFNDUCKY"])
+            tab = app.tab()
+            tab.evaluate("openSettings('privacy')")
+            tab.wait_for_selector('[data-part="data"]')
+            app.page.wait_for_timeout(400)
+            assert tab.query_selector(ROW) is None
+
+
+def test_the_old_address_of_the_profiles_leads_to_the_logins() -> None:
     with ducky(api=NEW_APP) as app:
         app.wait_strip(["*UEFNDUCKY"])
-        _load(app)
-        _hear(app)
-        made = _ask(app, "profile", op="add")["profile"]
-        assert re.fullmatch(r"[a-z0-9]{6}", made["id"]) and made["name"] == "Profile 2"
-        second = _ask(app, "profile", op="add")["profile"]
-        assert second["name"] == "Profile 3" and second["color"] != made["color"]
-
-        changed = _ask(app, "profile", op="change", profileId=made["id"], name="  Work ")["profile"]
-        assert changed == {"id": made["id"], "name": "Work", "color": made["color"]}
-        main = _ask(app, "profile", op="change", profileId="", color="#123456")["profile"]
-        assert main == {"id": "", "name": "Personal", "color": "#123456"}
-
-        app.tab().wait_for_function("window.heard.length === 4")
-        last = app.tab().evaluate("window.heard[3]")
-        assert last["profile"] == main and last["profiles"] == [main, changed, second]
-        saved = app.saved("profiles")
-        assert saved["added"] == [changed, second] and saved["main"] == {"name": "Personal", "color": "#123456"}
-
-        app.restart()
-        app.wait_strip(["*UEFNDUCKY"])
-        assert _load(app)["profiles"] == [main, changed, second]
+        tab = app.tab()
+        tab.evaluate("openTab('ducky://settings/profiles')")
+        tab.wait_for_selector("#sp-logins")
+        assert tab.query_selector('#settings-page nav [data-section="profiles"]') is None
 
 
-def test_a_change_names_a_profile_that_is_there() -> None:
-    with ducky(api=NEW_APP, saved=SAVED) as app:
-        app.wait_strip(["*UEFNDUCKY"])
-        assert _ask(app, "profile", op="change", name="X")["error"] == "The page didn't say which profile."
-        assert _ask(app, "profile", op="change", profileId="gone00", name="X")["error"] == "This profile was removed."
-        assert _ask(app, "profile", op="open", profileId="gone00")["error"] == "This profile was removed."
-        assert app.saved("profiles")["added"] == [WORK]
-
-
-def test_two_profiles_keep_their_windows_and_history_apart_over_a_restart() -> None:
-    with ducky(api=NEW_APP, saved=SAVED, tabs=(MAIN, WORK_TAB)) as app:
-        app.wait_strip(["*UEFNDUCKY"])
-        app.wait_strip(["*UEFNDUCKY"], WORK_TAB)
-        app.go("a.com")
-        app.go("b.com", WORK_TAB)
-        app.wait_saved(lambda: "https://a.com" in _urls(app, "history") and "https://b.com" in _urls(app, "history-work01"))
-        app.wait_saved(lambda: "a.com" in str(app.saved("windows")) and "b.com" in str(app.saved("windows")))
-        assert "https://b.com" not in _urls(app, "history") and "https://a.com" not in _urls(app, "history-work01")
-
-        app.restart()
-        app.wait_strip(["*A"])
-        app.wait_strip(["*B"], WORK_TAB)
-        assert _load(app)["profile"]["name"] == "Personal" and _load(app, WORK_TAB)["profile"] == WORK
-        assert [r["url"] for r in _ask(app, "history", WORK_TAB)["rows"]] == ["https://b.com", HOME]
-
-        # Clearing one leaves the other.
-        assert _ask(app, "clear-history", WORK_TAB)["ok"] is True
-        assert _urls(app, "history-work01") == [] and "https://a.com" in _urls(app, "history")
-
-
-def test_opening_a_profile_takes_its_open_window_then_its_saved_one_then_a_new_one() -> None:
-    saved = SAVED | {"windows": {"v": 1, "windows": {WORK_TAB: _window("https://b.com")}}}
-    with ducky(api=NEW_APP, saved=saved) as app:
-        app.wait_strip(["*UEFNDUCKY"])
-        assert _ask(app, "profile", op="open", profileId="work01")["profile"] == WORK
-        app.wait_strip(["*B"], WORK_TAB)
-        assert app.page.evaluate("window.__opened") == [WORK_TAB]
-
-        _ask(app, "profile", op="open", profileId="work01")
-        assert app.page.evaluate("[window.__opened.length, window.__activated]") == [1, [WORK_TAB]]
-        _ask(app, "profile", WORK_TAB, op="open", profileId="")
-        assert app.page.evaluate("window.__activated") == [WORK_TAB, MAIN]
-
-        made = _ask(app, "profile", op="add", name="School")["profile"]
-        _ask(app, "profile", op="open", profileId=made["id"])
-        new = app.page.evaluate("window.__opened")[-1]
-        assert re.fullmatch(re.escape(f"{MAIN}~u{made['id']}") + "[a-z0-9]{5}", new)
-        app.wait_strip(["*UEFNDUCKY"], new)
-        assert _load(app, new)["profile"] == made
-
-
-def test_the_globe_says_whose_window_it_is_and_opens_one_for_each_profile() -> None:
-    saved = SAVED | {"windows": {"v": 1, "windows": {WORK_TAB: _window("https://b.com"), MAIN: _window("https://a.com")}}}
-    with ducky(api=NEW_APP, saved=saved) as app:
-        app.wait_strip(["*A"])
-        page = app.page
-        page.click(".plugin-header-btn")
-        page.wait_for_selector(".browser-win-menu")
-        chips = "els => els.map(e => [e.textContent, e.style.getPropertyValue('--profile')])"
-        assert page.eval_on_selector_all(".browser-win-head .browser-win-profile", chips) == [
-            ["Personal", "#f5c451"], ["Work", "#5b9dff"]]
-        rows = "els => els.map(e => [e.dataset.profile, e.querySelector('.browser-win-label').textContent])"
-        assert page.eval_on_selector_all(".browser-win-new", rows) == [["", "+ New window"], ["work01", "+ New window"]]
-        page.click('.browser-win-new[data-profile="work01"]')
-        assert page.evaluate("window.__opened")[0].startswith(f"{MAIN}~uwork01")
-
-
-def test_a_page_from_outside_opens_in_the_main_profile() -> None:
-    with ducky(api=NEW_APP, saved=SAVED, tabs=(WORK_TAB, MAIN)) as app:
-        app.wait_strip(["*UEFNDUCKY"], WORK_TAB)
+def test_a_page_from_outside_opens_in_an_open_window() -> None:
+    with ducky(api=NEW_APP) as app:
         app.wait_strip(["*UEFNDUCKY"])
         app.page.evaluate("window.__duckyBrowserPlugin.openAddress('https://a.com')")
         app.wait_strip(["UEFNDUCKY", "*A"])
-        assert app.strip(WORK_TAB) == ["*UEFNDUCKY"]
-
-
-def test_a_profile_goes_only_after_the_person_said_yes() -> None:
-    other = f"{MAIN}~uwork01zzzzz"
-    saved = SAVED | {
-        "windows": {"v": 1, "windows": {
-            MAIN: _window("https://a.com"), WORK_TAB: _window("https://b.com"), other: _window("https://c.com")}},
-        "history-work01": {"v": 1, "rows": [{"url": "https://b.com", "title": "B", "at": 1}]},
-    }
-    with ducky(api=NEW_APP, saved=saved, tabs=(MAIN, WORK_TAB)) as app:
-        app.wait_strip(["*A"])
-        app.wait_strip(["*B"], WORK_TAB)
-        _load(app)
-        app.page.evaluate("window.__apiAnswers.browser_pane_logins = { ok: false, error: 'cancelled' }")
-        assert _ask(app, "profile", op="remove", profileId="work01")["error"] == "cancelled"
-        assert app.saved("profiles")["added"] == [WORK] and WORK_TAB in app.disk.tabs["main"]
-        assert _urls(app, "history-work01") == ["https://b.com"]
-
-        app.page.evaluate("window.__apiAnswers.browser_pane_logins = { ok: true }")
-        assert _ask(app, "profile", op="remove", profileId="work01")["profile"] == WORK
-        assert app.asked("browser_pane_logins")[-1] == ["profile_remove", '{"profile":"work01"}']
-        assert app.disk.tabs["main"] == [MAIN]
-        assert app.saved("profiles")["added"] == [] and _urls(app, "history-work01") == []
-        assert list(app.saved("windows")["windows"]) == [MAIN]
-        app.page.wait_for_timeout(2600)  # nothing of it is saved again
-        assert list(app.saved("windows")["windows"]) == [MAIN] and _urls(app, "history-work01") == []
-
-
-def test_the_first_profile_cannot_be_removed() -> None:
-    with ducky(api=NEW_APP, saved=SAVED) as app:
-        app.wait_strip(["*UEFNDUCKY"])
-        assert _ask(app, "profile", op="remove", profileId="")["error"] == "The first profile can't be removed."
-        assert not [c for c in app.asked("browser_pane_logins") if c[0] == "profile_remove"]
-
-
-def test_a_window_left_over_from_a_removed_profile_closes() -> None:
-    with ducky(api=NEW_APP, tabs=(MAIN, WORK_TAB)) as app:  # the app opens its editor tabs again
-        app.wait_strip(["*UEFNDUCKY"])
-        app.wait_saved(lambda: app.disk.tabs["main"] == [MAIN], "closing the left-over window")
-
-
-def test_a_second_ducky_window_follows() -> None:
-    with ducky(api=NEW_APP, saved=SAVED) as app:
-        app.wait_strip(["*UEFNDUCKY"])
-        other = app.another(WORK_TAB)
-        other.wait_strip(["*UEFNDUCKY"], WORK_TAB)
-        _ask(app, "profile", op="remove", profileId="work01")
-        app.wait_saved(lambda: app.disk.tabs["second"] == [], "closing the profile's window there")
-
-
-def test_todays_app_has_no_profiles() -> None:
-    saved = SAVED | {"windows": {"v": 1, "windows": {WORK_TAB: _window("https://b.com"), MAIN: _window("https://a.com")}}}
-    with ducky(saved=saved, api={"browser_runtime_info": {"ok": True, "engine": "x"}}) as app:
-        app.wait_strip(["*A"])
-        got = _load(app)
-        assert got["profiles"] == [] and got["features"] == [] and got["profile"]["id"] == ""
-        assert _ask(app, "profile", op="add")["error"] == "This version of Ducky has no profiles."
-        app.page.click(".plugin-header-btn")
-        app.page.wait_for_selector(".browser-win-menu")
-        # The other profile's window would open with the main one's logins: it isn't offered.
-        assert app.page.eval_on_selector_all(".browser-win-head", "els => els.map(e => e.textContent)") == ["Aopen"]
-        assert app.page.eval_on_selector_all(".browser-win-new", "els => els.map(e => e.textContent)") == ["+ New browser window"]
-        assert app.saved("profiles") == SAVED["profiles"] and WORK_TAB in app.saved("windows")["windows"]
-
-
-def test_an_app_that_cannot_answer_still_brings_the_pages_back() -> None:
-    with ducky(saved={"windows": {"v": 1, "windows": {MAIN: _window("https://a.com")}}}) as app:  # the call is refused
-        app.wait_strip(["*A"])
-        assert _load(app)["features"] == []

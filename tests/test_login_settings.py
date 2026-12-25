@@ -7,12 +7,12 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from fake_app import ducky
+from fake_app import ducky, is_on
 from test_settings import settings
 
 SIGNED_IN = {"ok": True, "account": "me", "others": False, "vault": "none", "why": "", "hello": "", "kept": True}
 NO_HELLO = "Windows Hello isn't set up on this PC."
-SESSION = '.sp-check:has-text("Stay signed in on sites that forget me") input'
+SESSION = '[role="switch"]:has-text("Stay signed in on sites that forget me")'
 DELETE = 'button:has-text("Delete them")'
 
 
@@ -51,7 +51,8 @@ def _answer(app, name: str, value) -> None:
 
 
 def _radio(value: str) -> str:
-    return f'[data-part="logins"] input[type=radio][value="{value}"]'
+    at = ["keep", "lock", "private"].index(value)
+    return f'[data-part="logins"] [role="radio"] >> nth={at}'
 
 
 def _wait_kept(app, want: dict) -> None:
@@ -85,7 +86,7 @@ def test_the_line_says_what_is_true_now(saved, state, lines, absent) -> None:
             assert line in text
         for line in absent:
             assert line not in text
-        assert tab.is_checked(_radio(saved.get("logins", "keep")))
+        assert is_on(tab, _radio(saved.get("logins", "keep")))
         assert "a program running as you could read this data" in text
         assert "A change counts for pages you open from now on." in text
         assert app.asked("browser_pane_logins") == [["state"]]
@@ -95,7 +96,7 @@ def test_the_line_says_what_is_true_now(saved, state, lines, absent) -> None:
 def test_the_choices_stand_below_each_other() -> None:
     with ducky(api={"browser_pane_logins": SIGNED_IN}) as app:
         tab = _mount(app, "logins")
-        at = tab.eval_on_selector_all('[data-part="logins"] input[type=radio]', "els => els.map(e => e.getBoundingClientRect().toJSON())")
+        at = tab.eval_on_selector_all('[data-part="logins"] [role="radio"]', "els => els.map(e => e.getBoundingClientRect().toJSON())")
         assert len({r["left"] for r in at}) == 1 and len({r["top"] for r in at}) == 3
 
 
@@ -115,10 +116,10 @@ def test_a_refused_setup_puts_the_old_choice_back(refusal, words) -> None:
     with ducky(api={"browser_pane_logins": SIGNED_IN}) as app:
         tab = _mount(app, "logins")
         _answer(app, "browser_pane_logins", refusal)
-        tab.click(_radio("lock"))  # not `check`: it wants the choice to stay
+        tab.click(_radio("lock"))
         _wait_text(tab, "logins", words)
         _wait_said(tab, words)
-        assert tab.is_checked(_radio("keep")) and not tab.is_checked(_radio("lock"))
+        assert is_on(tab, _radio("keep")) and not is_on(tab, _radio("lock"))
         assert not tab.is_disabled(_radio("lock"))
         assert app.asked("browser_pane_logins") == [["state"], ["setup"]]
         assert app.calls("prefs.set") == []
@@ -128,19 +129,19 @@ def test_the_lock_counts_once_hello_made_its_key() -> None:
     with ducky(api={"browser_pane_logins": SIGNED_IN}) as app:
         tab = _mount(app, "logins")
         _answer(app, "browser_pane_logins", SIGNED_IN | {"vault": "open"})
-        tab.check(_radio("lock"))
+        tab.click(_radio("lock"))
         _wait_kept(app, {"logins": "lock"})
         _wait_text(tab, "logins", "Unlocked until Ducky closes")
-        assert tab.is_checked(_radio("lock"))
+        assert is_on(tab, _radio("lock"))
         assert app.asked("browser_pane_logins") == [["state"], ["setup"], ["state"]]
 
 
 def test_no_second_hello_prompt_while_the_key_is_there() -> None:
     with ducky(api={"browser_pane_logins": SIGNED_IN | {"vault": "open"}}) as app:
         tab = _mount(app, "logins")
-        tab.check(_radio("lock"))
+        tab.click(_radio("lock"))
         _wait_kept(app, {"logins": "lock"})
-        assert tab.is_checked(_radio("lock"))
+        assert is_on(tab, _radio("lock"))
         assert app.asked("browser_pane_logins") == [["state"]]
 
 
@@ -148,7 +149,7 @@ def test_private_without_deleting_keeps_what_is_kept() -> None:
     with ducky(api={"browser_pane_logins": SIGNED_IN}) as app:
         tab = _mount(app, "logins")
         assert "Also delete the logins kept so far?" not in _text(tab, "logins")
-        tab.check(_radio("private"))
+        tab.click(_radio("private"))
         _wait_kept(app, {"logins": "private"})
         _wait_text(tab, "logins", "Also delete the logins kept so far?")
         assert "Private: nothing is kept" in _text(tab, "logins")
@@ -159,7 +160,7 @@ def test_private_without_deleting_keeps_what_is_kept() -> None:
 def test_private_and_deleting_forgets_them_once() -> None:
     with ducky(api={"browser_pane_logins": SIGNED_IN}) as app:
         tab = _mount(app, "logins")
-        tab.check(_radio("private"))
+        tab.click(_radio("private"))
         tab.click(DELETE)
         _wait_said(tab, "The logins kept so far were deleted.")
         assert tab.is_disabled(DELETE)
@@ -179,9 +180,9 @@ def test_a_refused_delete_says_why_and_can_be_tried_again() -> None:
 def test_private_then_keep_again_deletes_nothing() -> None:
     with ducky(api={"browser_pane_logins": SIGNED_IN}) as app:
         tab = _mount(app, "logins")
-        tab.check(_radio("private"))
+        tab.click(_radio("private"))
         _wait_kept(app, {"logins": "private"})
-        tab.check(_radio("keep"))
+        tab.click(_radio("keep"))
         _wait_kept(app, {"logins": "keep"})
         _wait_text(tab, "logins", "Also delete the logins kept so far?", present=False)
         assert app.asked("browser_pane_logins") == [["state"]]
@@ -192,7 +193,7 @@ def test_staying_signed_in_counts_at_once(saved) -> None:
     with ducky(prefs=saved, api={"browser_pane_logins": SIGNED_IN}) as app:
         tab = _mount(app, "logins")
         was = saved.get("keepSession") is not False
-        assert tab.is_checked(SESSION) == was
+        assert is_on(tab, SESSION) == was
         assert "Not for banks and account pages." in _text(tab, "logins")
         assert app.calls("prefs.set") == []
         tab.click(SESSION)
@@ -208,7 +209,7 @@ def test_a_choice_that_could_not_be_kept_goes_back() -> None:
                           " window.__answers['prefs.set'] = no; }")
         tab.click(_radio("private"))
         _wait_said(tab, "This setting couldn't be saved: locked")
-        assert tab.is_checked(_radio("keep"))
+        assert is_on(tab, _radio("keep"))
         assert "Kept on this PC" in _text(tab, "logins")
 
 

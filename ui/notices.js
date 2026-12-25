@@ -14,23 +14,26 @@ const LOCK_ICON = '<svg width="28" height="28" viewBox="0 0 24 24" fill="none" s
   style.textContent = `
   #notice { flex-direction: column; gap: 10px; }
   #notice .notice-title { display: flex; align-items: center; gap: 8px; }
-  #notice.note .notice-title, #notice.locked .notice-title { color: var(--text); font-size: 14px; }
+  #notice.note .notice-title, #notice.locked .notice-title { color: var(--fg); font-size: 14px; }
   #notice .notice-line { max-width: 440px; }
-  #notice .notice-error { color: var(--insecure); }
+  #notice .notice-error { color: var(--red); }
   #notice .notice-icon { color: var(--accent); line-height: 0; }
   #notice .notice-buttons { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 4px; }
-  .notice-btn { padding: 6px 12px; border: 1px solid var(--border); border-radius: 6px; background: rgba(255, 255, 255, 0.06);
-    color: var(--text); font: inherit; cursor: pointer; }
-  .notice-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.12); }
+  .notice-btn { padding: 6px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--btn-bg);
+    color: var(--fg); font: inherit; cursor: pointer; }
+  .notice-btn:hover:not(:disabled) { background: var(--btn-hover); }
   .notice-btn:disabled { opacity: 0.5; cursor: default; }
-  .notice-btn.main { background: rgba(245, 196, 81, 0.16); border-color: rgba(245, 196, 81, 0.45); }
-  .notice-spin { flex: 0 0 auto; width: 12px; height: 12px; border: 2px solid rgba(255, 255, 255, 0.15);
+  .notice-btn.main { background: var(--btn-pressed); border-color: var(--accent); }
+  .notice-spin { flex: 0 0 auto; width: 12px; height: 12px; border: 2px solid var(--border-light);
     border-top-color: var(--accent); border-radius: 50%; animation: notice-spin 0.9s linear infinite; }
   @keyframes notice-spin { to { transform: rotate(360deg); } }
   #download-bar, #lock-offer { flex: 0 0 auto; display: flex; align-items: center; gap: 10px; padding: 7px 10px; font-size: 12px; }
-  #download-bar { background: rgba(255, 180, 80, 0.1); border-bottom: 1px solid rgba(255, 180, 80, 0.3); color: #ffd9a8; }
-  #lock-offer { background: var(--toolbar-bg); border-top: 1px solid var(--border); }
-  #download-bar > span, #lock-offer > span { flex: 1 1 auto; min-width: 0; }
+  #download-bar { background: var(--warn-dim); border-bottom: 1px solid var(--warn); color: var(--fg); }
+  #lock-offer { background: var(--panel-header); border-top: 1px solid var(--border); }
+  #app > #savenote { flex: 0 0 auto; align-self: stretch; display: flex; align-items: center; gap: 10px; margin: 0; padding: 7px 10px;
+    background: var(--panel-header); border-bottom: 1px solid var(--border); color: var(--fg); font-size: 12px; white-space: normal; }
+  #app > #savenote:empty { display: none; }
+  #download-bar > span, #lock-offer > span, #savenote > span { flex: 1 1 auto; min-width: 0; }
   .notice-close { border: none; background: transparent; color: inherit; font-size: 15px; line-height: 1; padding: 0 4px; cursor: pointer; }
   `;
   document.head.append(style);
@@ -232,9 +235,13 @@ function siteOfUrl(url) {
   }
 }
 
-/** A bar above the page when the tab on screen saved a program. It takes room from the page. */
+/** A bar above the page when the tab on screen saved a program. It takes room from the page. An
+ *  app that says how far a download is has it in the list too (ui/downloads.js), and the bar comes
+ *  once for each file. An older one sends the name alone, when it begins. */
 function noteDownload(event) {
-  if (!event || !event.program) return;
+  if (!event) return;
+  const first = event.id && event.state ? window.downloadChanged(event) : true;
+  if (!first || !event.program) return;
   const id = tabOfPane(event.pane_id);
   if (!id || id !== activeTab) return;
   closeDownload();

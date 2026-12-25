@@ -7,7 +7,7 @@ import re
 
 import pytest
 
-from fake_app import MAIN, ROOT, ducky
+from fake_app import MAIN, ROOT, ducky, is_on
 
 RUNTIME = {"ok": True, "engine": "WebView2", "browser_version": "131.0.1", "chrome_major": 131,
            "protections": ["Pages can't reach Ducky", "Bad certificates are refused"],
@@ -21,7 +21,7 @@ VISITS = {"history": {"v": 1, "rows": [{"url": "https://old.com/", "title": "Old
 def settings(app, section: str = ""):
     """The Browser's page with its settings open on that section, once its pages are there."""
     tab = app.tab()
-    tab.wait_for_function("() => restored && !!activeTab && tabs.some((t) => t.state && t.state.ready)")
+    tab.wait_for_function("() => restored && !!window.DuckyKit && !!activeTab && tabs.some((t) => t.state && t.state.ready)")
     tab.evaluate("(section) => openSettings(section)", section)
     tab.wait_for_selector("#settings-page")
     return tab
@@ -39,8 +39,14 @@ def _wait_said(tab, words: str) -> None:
     tab.wait_for_function("(words) => document.querySelector('.sp-say').textContent === words", arg=words)
 
 
-def _wait_value(tab, selector: str, value: str) -> None:
-    tab.wait_for_function("([s, v]) => (document.querySelector(s) || {}).value === v", arg=[selector, value])
+def _picked(tab, field: str) -> str:
+    return tab.inner_text(f"{field} button")
+
+
+def _pick(tab, field: str, words: str) -> None:
+    """Choose from one of the kit's lists."""
+    tab.click(f"{field} button")
+    tab.click(f"{field} [role=option]:text-is('{words}')")
 
 
 def _cleared(app) -> list[str]:
@@ -53,7 +59,9 @@ def _cleared(app) -> list[str]:
 def test_each_section_opens_and_becomes_the_tabs_address() -> None:
     with ducky(api={"browser_runtime_info": NEW_APP}) as app:
         tab = settings(app)
-        assert _sections(tab) == ["profiles", "extensions", *OLD_APP_SECTIONS]
+        tab.wait_for_function("features.includes('extensions')")
+        assert _sections(tab) == ["extensions", *OLD_APP_SECTIONS]
+        assert tab.locator("#settings-page nav button > svg:first-child").count() == len(OLD_APP_SECTIONS) + 1
         for section in _sections(tab):
             tab.click(f'#settings-page nav [data-section="{section}"]')
             assert _shown(tab) == section
@@ -62,7 +70,7 @@ def test_each_section_opens_and_becomes_the_tabs_address() -> None:
             assert tab.input_value("#url") == f"ducky://settings/{section}"
 
 
-def test_todays_app_has_no_profiles_and_no_extensions() -> None:
+def test_an_older_app_has_no_extensions() -> None:
     with ducky(api={"browser_runtime_info": RUNTIME}) as app:
         tab = settings(app, "profiles")
         assert _sections(tab) == OLD_APP_SECTIONS
@@ -70,7 +78,7 @@ def test_todays_app_has_no_profiles_and_no_extensions() -> None:
 
 
 @pytest.mark.parametrize("name, section", [
-    ("general", "search"), ("site", "about"), ("security", "about"), ("privacy", "privacy"), ("nothing", "logins")])
+    ("general", "search"), ("profiles", "logins"), ("site", "about"), ("security", "about"), ("privacy", "privacy"), ("nothing", "logins")])
 def test_the_old_names_still_lead_somewhere(name, section) -> None:
     with ducky(api={"browser_runtime_info": RUNTIME}) as app:
         assert _shown(settings(app, name)) == section
@@ -96,13 +104,30 @@ def test_the_page_opens_no_window_and_closes_none() -> None:
         assert app.disk.tabs["main"] == [MAIN]
 
 
-# ── Home and search ──
+def test_only_duckys_own_controls_and_colours() -> None:
+    for name in ("settings_page.js", "extensions.js", "downloads.js"):
+        code = (ROOT / "ui" / name).read_text(encoding="utf-8")
+        assert not re.search(r'(type = |el\(|make\()"(checkbox|radio|select)"', code), name
+        assert not re.search(r"rgba?\(|#[0-9a-f]{6}\b|#[0-9a-f]{3}[ ;]", code), name
+
+
+def test_an_app_without_the_kit_says_what_to_do() -> None:
+    with ducky() as app:
+        app.context.route("**/_kit/ducky.js", lambda route: route.fulfill(status=404, body=""))
+        app.restart()
+        app.wait_strip(["*UEFNDUCKY"])
+        tab = app.tab()
+        tab.evaluate("openSettings('search')")
+        tab.wait_for_selector("#sp-search >> text=Update UEFN Ducky to change these settings.")
+
+
+# ── New tab and search ──
 
 
 def test_looking_writes_nothing() -> None:
     with ducky(prefs={"searchEngine": "bing"}, api={"browser_runtime_info": RUNTIME}) as app:
         tab = settings(app, "search")
-        assert tab.input_value("#sp-engine") == "bing"
+        assert _picked(tab, "#sp-engine") == "Bing"
         tab.focus("#sp-home")
         tab.press("#sp-home", "Enter")
         for section in _sections(tab):
@@ -115,8 +140,8 @@ def test_looking_writes_nothing() -> None:
 def test_one_change_writes_that_one_setting_at_once() -> None:
     with ducky(prefs={"sleepAfter": 4}) as app:
         tab = settings(app, "search")
-        assert tab.input_value("#sp-sleep") == "4"
-        tab.select_option("#sp-sleep", "0")
+        assert _picked(tab, "#sp-sleep") == "4 hours"
+        _pick(tab, "#sp-sleep", "Never")
         app.wait_saved(lambda: app.saved("prefs") == {"sleepAfter": 0}, "never unload")
         assert app.calls("prefs.set") == [{"id": "sleepAfter", "value": 0}]
 
@@ -131,7 +156,7 @@ def test_a_text_counts_on_enter_and_when_its_field_is_left() -> None:
         tab.press("#sp-home", "Enter")
         app.wait_saved(lambda: app.saved("prefs") == {"homepage": "https://start.com"}, "the homepage")
         tab.fill("#sp-home", "")
-        tab.focus("#sp-sleep")
+        tab.focus("#sp-sleep button")
         app.wait_saved(lambda: app.saved("prefs") == {"homepage": "https://uefnducky.org"}, "the usual homepage")
         assert tab.input_value("#sp-home") == "https://uefnducky.org"
         assert len(app.calls("prefs.set")) == 2
@@ -149,7 +174,7 @@ def test_an_own_search_address_shows_with_its_choice_only() -> None:
     with ducky() as app:
         tab = settings(app, "search")
         assert not tab.is_visible("#sp-custom")
-        tab.select_option("#sp-engine", "custom")
+        _pick(tab, "#sp-engine", "Custom URL template")
         tab.wait_for_selector("#sp-custom", state="visible")
         tab.fill("#sp-custom", "https://find.com/")
         tab.press("#sp-custom", "Enter")
@@ -160,42 +185,30 @@ def test_an_own_search_address_shows_with_its_choice_only() -> None:
         tab.wait_for_function("toNavigable('two ducks') === 'https://find.com/?q=two%20ducks'")
 
 
-# ── Profiles and extensions ──
+# ── Logins, agents and extensions ──
 
 
-def test_profiles_are_added_named_coloured_and_removed() -> None:
-    with ducky(api={"browser_runtime_info": NEW_APP, "browser_pane_logins": {"ok": False, "error": "cancelled"}}) as app:
-        tab = settings(app, "profiles")
-        assert tab.locator(".sp-profile").count() == 1
-        assert not tab.is_visible('.sp-profile button:has-text("Remove")')  # the main one stays
-        tab.click('button:has-text("Add a profile")')
-        name = ".sp-profile:nth-child(2) .sp-input"
-        _wait_value(tab, name, "Profile 2")
-        tab.fill(name, "Work")
-        tab.press(name, "Enter")
-        app.wait_saved(lambda: [p["name"] for p in app.saved("profiles").get("added", [])] == ["Work"], "the name")
+def test_a_change_that_could_not_be_saved_goes_back() -> None:
+    with ducky(api={"browser_pane_logins": {"ok": True, "vault": "none", "hello": ""}}) as app:
+        tab = settings(app, "search")
+        app.page.evaluate("""() => { const no = Promise.reject(new Error('locked')); no.catch(() => {});
+            window.__answers['prefs.set'] = no; }""")
+        _pick(tab, "#sp-engine", "Custom URL template")
+        _wait_said(tab, "This setting couldn't be saved: locked")
+        assert _picked(tab, "#sp-engine") == "DuckDuckGo" and not tab.is_visible("#sp-custom")
 
-        color = tab.locator('.sp-profile:nth-child(2) .sp-color[aria-pressed="false"]').last
-        want = color.get_attribute("data-color")
-        color.click()
-        app.wait_saved(lambda: app.saved("profiles")["added"][0]["color"] == want, "the colour")
-
-        tab.click('.sp-profile:nth-child(2) button:has-text("Remove")')
-        _wait_said(tab, "Nothing was removed.")
-        assert tab.locator(".sp-profile").count() == 2
-        app.page.evaluate("window.__apiAnswers.browser_pane_logins = { ok: true }")
-        tab.click('.sp-profile:nth-child(2) button:has-text("Remove")')
-        tab.wait_for_function("document.querySelectorAll('.sp-profile').length === 1")
-        assert app.saved("profiles")["added"] == []
+        tab.click('#settings-page nav [data-section="logins"]')
+        switch = '[data-part="logins"] [role="switch"]'
+        assert is_on(tab, switch)
+        tab.click(switch)
+        _wait_said(tab, "This setting couldn't be saved: locked")
+        assert is_on(tab, switch)
 
 
-def test_a_name_being_typed_outlives_a_change_elsewhere() -> None:
-    with ducky(api={"browser_runtime_info": NEW_APP}) as app:
-        tab = settings(app, "profiles")
-        tab.fill(".sp-profile .sp-input", "Ho")
-        tab.evaluate("window.dispatchEvent(new Event('ducky-profiles'))")
-        assert tab.input_value(".sp-profile .sp-input") == "Ho"
-        assert tab.evaluate("document.activeElement.className") == "sp-input"
+def test_the_rule_for_agents_is_one_sentence() -> None:
+    with ducky(api={"browser_sites_list": {"ok": True, "sites": []}}) as app:
+        tab = settings(app, "agents")
+        assert tab.inner_text("#sp-agents > .sp-hint") == "Agents only see tabs you turn on or they opened."
 
 
 def test_the_extensions_come_and_go_with_their_section() -> None:
@@ -208,6 +221,7 @@ def test_the_extensions_come_and_go_with_their_section() -> None:
           extensionSettings.unmount = () => window.__mounts.push('off');
         }""")
         settings(app, "extensions")
+        tab.wait_for_selector("#sp-extensions")
         assert tab.text_content("#sp-extensions") == "mine"
         tab.click('#settings-page nav [data-section="about"]')
         assert tab.evaluate("window.__mounts") == ["on", "off"]
@@ -314,7 +328,7 @@ def test_the_engine_says_only_what_the_app_says() -> None:
         tab.wait_for_selector('[data-part="engine"]', state="visible")
         assert tab.eval_on_selector_all('[data-part="engine"] li', "els => els.map(e => e.textContent)") == RUNTIME["protections"]
         text = tab.inner_text('[data-part="engine"]')
-        assert "WebView2" in text and "Chromium 131 · 131.0.1" in text and r"Profile: D:\Ducky\pages" in text
+        assert "WebView2" in text and "Chromium 131 · 131.0.1" in text and r"Folder: D:\Ducky\pages" in text
         assert tab.text_content("#sp-newer") == NEWER
 
 

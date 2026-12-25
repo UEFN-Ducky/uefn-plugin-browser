@@ -108,6 +108,28 @@ def test_the_settings_read_and_clear_the_history_through_the_shared_door() -> No
         assert app.page.evaluate(f"{SHARED}.history.read()") == []
 
 
+def test_the_main_window_writes_down_the_visits_of_a_window_of_its_own() -> None:
+    """Both hear of every page: a visit is written once, and cleared in one it stays cleared in both."""
+    own = f"{MAIN}~own111"
+    with ducky() as app:
+        pane = _start(app)
+        other = app.another(own, focus=own)
+        other.wait_strip(["*UEFNDUCKY"], own)
+        app.page.wait_for_timeout(2500)
+        app.disk.saves.clear()
+        visit = {"type": "browser_pane_state", "pane_id": f"{own}::t1", "url": "https://a.com/", "title": "A", "loading": False, "ready": True}
+        for window in (app, other):
+            window.push(visit)
+        app.wait_saved(lambda: _rows(app)[:1] == [("https://a.com/", "A")])
+        app.page.wait_for_timeout(2500)
+        assert app.disk.saves.count("history") == 1
+
+        app.push(visit | {"pane_id": pane, "url": "https://b.com/"})  # not saved yet
+        other.page.evaluate(f"{SHARED}.history.clear()")
+        app.page.wait_for_timeout(2500)
+        assert _rows(app) == []
+
+
 def test_history_that_cannot_be_cleared_says_why() -> None:
     with ducky(refusals=True) as app:
         _start(app)
@@ -146,8 +168,8 @@ def test_changed_settings_reach_the_page_that_is_open() -> None:
         app.page.evaluate("window.__duckyPluginHost.forPlugin('browser').prefs.set({homepage: 'https://start.com'})")
         app.wait_saved(lambda: app.saved("prefs").get("homepage") == "https://start.com")
         app.page.wait_for_timeout(200)
-        app.tab().click("#home")
-        app.wait_strip(["*START"])
+        app.tab().click("#newtab")
+        app.wait_strip(["UEFNDUCKY", "*START"])
 
 
 def test_the_prefs_hold_plain_settings_only() -> None:

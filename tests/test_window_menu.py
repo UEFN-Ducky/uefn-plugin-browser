@@ -20,23 +20,38 @@ SAVED = {"windows": {"v": 1, "windows": {
 }}}
 
 
+def _open(app) -> None:
+    """Press the globe: the new list is there, one still on its way out is not."""
+    app.page.click(".plugin-header-btn")
+    app.page.wait_for_selector(".browser-win-menu:not(.is-closing)")
+
+
 def _texts(app, selector: str) -> list[str]:
-    app.page.wait_for_selector(".browser-win-menu")
+    app.page.wait_for_selector(".browser-win-menu:not(.is-closing)")
     return app.page.eval_on_selector_all(selector, "els => els.map(e => e.textContent)")
 
 
+def _labels(app, selector: str) -> list[str]:
+    return _texts(app, f"{selector} .browser-win-label")
+
+
 def _menu_closed(app) -> bool:
-    return app.page.query_selector(".browser-win-menu") is None
+    """Gone, or on its way back into the globe."""
+    return app.page.query_selector(".browser-win-menu:not(.is-closing)") is None
+
+
+def _raised(app) -> list[list]:
+    return app.asked("raise_focus_window")
 
 
 def test_the_globe_lists_open_and_closed_windows_with_their_page_tabs() -> None:
     with ducky(saved=SAVED, tabs=(OPEN,)) as app:
         app.wait_strip(["*A", "B"], OPEN)
         page = app.page
-        page.click(".plugin-header-btn")
+        _open(app)
         # Open windows first; another plugin's key is never listed.
-        assert _texts(app, ".browser-win-head") == ["A2 tabs", "c.comclosed×"]
-        assert _texts(app, ".browser-win-page") == ["A", "B", "c.com", "D"]
+        assert _texts(app, ".browser-win-head") == ["A2 tabs, open", "c.com2 tabs, closed×"]
+        assert _labels(app, ".browser-win-page") == ["A", "B", "c.com", "D"]
 
         # A page of an open window: its tab comes to the front and switches to that page.
         page.click('.browser-win-page[data-page="b"]')
@@ -44,7 +59,7 @@ def test_the_globe_lists_open_and_closed_windows_with_their_page_tabs() -> None:
         app.wait_strip(["A", "*B"], OPEN)
 
         # A page of a closed window: it opens again under its own id, on that page.
-        page.click(".plugin-header-btn")
+        _open(app)
         page.click('.browser-win-page[data-page="d"]')
         assert page.evaluate("window.__opened") == [GONE]
         app.wait_strip(["c.com", "*D"], GONE)
@@ -53,19 +68,110 @@ def test_the_globe_lists_open_and_closed_windows_with_their_page_tabs() -> None:
         page.click(f'[data-tab-id="{GONE}"] .editor-tab-close-btn')
 
         # Forget a closed window; then a new one gets a fresh id.
-        page.click(".plugin-header-btn")
+        _open(app)
         page.click(".browser-win-forget")
-        assert _texts(app, ".browser-win-head") == ["B2 tabs"]
+        assert _texts(app, ".browser-win-head") == ["B2 tabs, open"]
         app.wait_saved(lambda: GONE not in app.saved("windows")["windows"], "forgetting the window")
         page.click(".browser-win-new")
         new = page.evaluate("window.__opened")[1]
         assert new.startswith(f"{MAIN}~") and len(new) == len(MAIN) + 7 and new[-6:].isalnum()
 
         # Escape closes the list.
-        page.click(".plugin-header-btn")
+        _open(app)
         page.wait_for_selector(".browser-win-menu")
         page.keyboard.press("Escape")
         assert _menu_closed(app)
+
+
+def test_every_row_has_an_icon_and_a_page_the_first_letter_of_its_site() -> None:
+    with ducky(saved=SAVED, tabs=(OPEN,), api={"browser_pane_logins": {"ok": True}}) as app:
+        app.wait_strip(["*A", "B"], OPEN)
+        app.page.click(".plugin-header-btn")
+        assert _texts(app, ".browser-win-row > .browser-win-icon:first-child") == ["", "A", "B", "", "C", "D", "", ""]
+        rows = app.page.locator(".browser-win-row").count()
+        assert rows == 8 and app.page.locator(".browser-win-row > .browser-win-icon:first-child").count() == rows
+        assert app.page.locator(".browser-win-head svg, .browser-win-new svg, .browser-win-private svg").count() == 4
+        assert _labels(app, ".browser-win-new") == ["New window"] and _labels(app, ".browser-win-private") == ["New private window"]
+
+
+def test_the_list_grows_out_of_the_globe_and_goes_back_into_it() -> None:
+    with ducky(saved=SAVED, tabs=(OPEN,)) as app:
+        app.wait_strip(["*A", "B"], OPEN)
+        page = app.page
+        _open(app)
+        page.wait_for_selector(".browser-win-menu.menu-pop")
+        middle, origin = page.evaluate("""() => { const b = document.querySelector('.plugin-header-btn').getBoundingClientRect();
+            const m = document.querySelector('.browser-win-menu');
+            return [b.left + b.width / 2 - parseFloat(m.style.left), parseFloat(m.style.transformOrigin)]; }""")
+        assert abs(middle - origin) <= 1
+
+        # Both in one go: a slow test never sees the 150 ms between them.
+        closing = page.evaluate("""() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+            return document.querySelector('.browser-win-menu').className; }""")
+        assert "is-closing" in closing
+        page.wait_for_selector(".browser-win-menu", state="detached")
+
+        # Opened again while the last one is still going: there is only ever one.
+        _open(app)
+        page.wait_for_selector(".browser-win-menu")
+        most = page.evaluate("""async () => { const globe = document.querySelector('.plugin-header-btn'); let most = 0;
+            globe.click(); globe.click();
+            for (let i = 0; i < 40; i++) { most = Math.max(most, document.querySelectorAll('.browser-win-menu').length);
+              await new Promise((done) => setTimeout(done, 10)); }
+            return most; }""")
+        assert most == 1
+
+
+def test_the_list_by_keyboard() -> None:
+    with ducky(saved=SAVED, tabs=(OPEN,)) as app:
+        app.wait_strip(["*A", "B"], OPEN)
+        page = app.page
+        on = "document.activeElement.querySelector('.browser-win-label')?.textContent + '|' + document.activeElement.className.includes('page')"
+        _open(app)
+        page.wait_for_selector(".browser-win-menu")
+        assert page.evaluate(on) == "A|false"
+        page.keyboard.press("ArrowDown")
+        page.keyboard.press("ArrowDown")
+        assert page.evaluate(on) == "B|true"
+        page.keyboard.press("End")
+        assert page.evaluate(on) == "New window|false"
+        page.keyboard.press("ArrowDown")
+        assert page.evaluate(on) == "A|false"
+        page.keyboard.press("ArrowDown")
+        page.keyboard.press("ArrowDown")
+        page.keyboard.press("Enter")
+        assert _menu_closed(app)
+        app.wait_strip(["A", "*B"], OPEN)
+
+
+def test_a_window_of_its_own_is_brought_to_the_front_never_opened_twice() -> None:
+    api = {"list_focus_tab_ids": [GONE, "chat:1"], "raise_focus_window": None}
+    with ducky(saved=SAVED, tabs=(OPEN,), api=api) as app:
+        app.wait_strip(["*A", "B"], OPEN)
+        other = app.another(GONE, focus=GONE)
+        other.wait_strip(["*C", "D"], GONE)
+        app.wait_saved(lambda: app.saved("windows")["windows"][GONE]["tabs"][0]["title"] == "C", "its title")
+        page = app.page
+        _open(app)
+        assert _texts(app, ".browser-win-head") == ["C2 tabs, in its own window", "A2 tabs, open"]
+        page.click(f'.browser-win-head[data-win="{GONE}"]')
+        assert _raised(app) == [[GONE]] and page.evaluate("window.__opened") == [] and _menu_closed(app)
+
+        # One of its pages: the window comes to the front on it.
+        _open(app)
+        page.click('.browser-win-page[data-page="d"]')
+        assert _raised(app) == [[GONE], [GONE]] and page.evaluate("window.__opened") == []
+        other.wait_strip(["C", "*D"], GONE)
+
+
+def test_a_window_of_its_own_has_no_globe_and_still_answers_its_pages() -> None:
+    with ducky(saved=SAVED, tabs=(OPEN,), focus=OPEN, api={"browser_pane_command": {"ok": True}}) as app:
+        app.wait_strip(["*A", "B"], OPEN)
+        app.page.hover(".plugin-header-btn")
+        app.page.click(".plugin-header-btn")
+        app.page.wait_for_timeout(1200)
+        assert app.page.query_selector(".browser-win-menu") is None
+        assert app.asked("browser_pane_command") == [] and app.asked("list_focus_tab_ids") == []
 
 
 def test_with_no_window_yet_the_globe_opens_the_browser_straight_away() -> None:
@@ -82,22 +188,22 @@ def test_windows_that_cannot_be_read_yet_are_said_not_dropped() -> None:
         app.page.keyboard.press("Escape")
         app.disk.locked = False
         app.page.click(".plugin-header-btn")
-        assert _texts(app, ".browser-win-head") == ["Aclosed×", "c.comclosed×"]
+        assert _texts(app, ".browser-win-head") == ["A2 tabs, closed×", "c.com2 tabs, closed×"]
 
 
 def test_an_older_app_is_offered_no_private_window() -> None:
     """It would keep that window's logins with all the others."""
     with ducky(saved=SAVED, tabs=()) as app:  # an app without browser_pane_logins
         app.page.click(".plugin-header-btn")
-        assert _texts(app, ".browser-win-new, .browser-win-private") == ["+ New browser window"]
+        assert _texts(app, ".browser-win-new, .browser-win-private") == ["New window"]
 
 
 def test_a_private_window_opens_beside_the_others_and_leaves_nothing_behind() -> None:
     with ducky(saved=SAVED, tabs=(OPEN,), api={"browser_pane_logins": {"ok": True}}) as app:
         app.wait_strip(["*A", "B"], OPEN)
         page = app.page
-        page.click(".plugin-header-btn")
-        assert _texts(app, ".browser-win-new, .browser-win-private") == ["+ New browser window", "+ New private window"]
+        _open(app)
+        assert _texts(app, ".browser-win-new, .browser-win-private") == ["New window", "New private window"]
 
         page.click(".browser-win-private")
         private = page.evaluate("window.__opened")[-1]
@@ -110,12 +216,12 @@ def test_a_private_window_opens_beside_the_others_and_leaves_nothing_behind() ->
         assert app.disk.saves.count("history") == 0
 
         # Listed while it is open, by its own name, and never among the closed ones.
-        page.click(".plugin-header-btn")
-        assert _texts(app, ".browser-win-head") == ["Private windowopen", "A2 tabs", "c.comclosed×"]
+        _open(app)
+        assert _texts(app, ".browser-win-head") == ["Private windowopen", "A2 tabs, open", "c.com2 tabs, closed×"]
         page.keyboard.press("Escape")
         page.click(f'[data-tab-id="{private}"] .editor-tab-close-btn')
-        page.click(".plugin-header-btn")
-        assert _texts(app, ".browser-win-head") == ["A2 tabs", "c.comclosed×"]
+        _open(app)
+        assert _texts(app, ".browser-win-head") == ["A2 tabs, open", "c.com2 tabs, closed×"]
         assert private not in app.saved("windows").get("windows", {})
 
 
@@ -181,28 +287,40 @@ def test_a_page_reaches_only_the_app_methods_on_the_list() -> None:
         assert ask("browser_pane_logins", "state") == {"ok": True, "mode": "keep"}
         assert ask("browser_sites_list") == {"sites": ["a.com"]}
         assert ask("delete_all") == REFUSED and app.asked("delete_all") == []
-        # A profile is removed by its own message, which tidies up here too.
+        # An old profile's logins are deleted by a message of their own, which tidies up here too.
         assert ask("browser_pane_logins", "profile_remove", '{"profile": "work01"}') == REFUSED
         assert ask("browser_pane_logins") == REFUSED
         assert app.asked("browser_pane_logins")[started:] == [["state"]]
+        app.page.evaluate("window.__apiAnswers.google_account = { ok: true, signed_in: false }")
+        assert ask("browser_pane_logins", "google") == {"ok": True, "signed_in": False}
         assert ask("browser_site_remove", "a.com") == "method not allowed"  # what the app itself refuses
 
 
-def test_extensions_and_clearing_mean_the_profile_of_the_window_that_asks() -> None:
-    work = f"{MAIN}~uwork01abcde"
-    people = {"profiles": {"v": 1, "added": [{"id": "work01", "name": "Work", "color": "#5b9dff"}]}}
+def test_of_the_pane_commands_a_page_gets_only_its_own_downloads() -> None:
+    with ducky(api={"browser_pane_command": {"ok": True}}) as app:
+        app.wait_strip(["*UEFNDUCKY"])
+
+        def ask(*args):
+            return app.tab().evaluate(APP_ASK, [MAIN, "browser_pane_command", list(args)])
+
+        pause = {"id": 7, "do": "pause"}
+        assert ask(f"{MAIN}::t1", "download", pause) == {"ok": True}
+        for pane, command in ((f"{MAIN}::t1", "devtools"), (f"{MAIN}~other1::t1", "download"), ("", "download"), ("", "warm")):
+            assert ask(pane, command, pause) == REFUSED
+        assert app.asked("browser_pane_command") == [[f"{MAIN}::t1", "download", pause]]
+
+
+def test_extensions_and_clearing_always_mean_the_one_set_of_logins() -> None:
     answers = {"browser_pane_logins": {"ok": True}, "browser_clear_browsing_data": {"ok": True}}
     new = answers | {"browser_runtime_info": {"features": ["profiles", "extensions"]}}
-    with ducky(api=new, saved=people, tabs=(MAIN, work)) as app:
-        app.wait_strip(["*UEFNDUCKY"], work)
+    with ducky(api=new) as app:
         app.wait_strip(["*UEFNDUCKY"])
-        for tab in (work, MAIN):
-            app.tab(tab).evaluate(APP_ASK, [tab, "browser_pane_logins", ["extension_set", '{"profile":"other1","id":"x","on":true}']])
-            app.tab(tab).evaluate(APP_ASK, [tab, "browser_clear_browsing_data", ["cache", "other1"]])
+        app.tab().evaluate(APP_ASK, [MAIN, "browser_pane_logins", ["extension_set", '{"profile":"other1","id":"x","on":true}']])
+        app.tab().evaluate(APP_ASK, [MAIN, "browser_clear_browsing_data", ["cache", "other1"]])
         assert [c for c in app.asked("browser_pane_logins") if c[0] == "extension_set"] == [
-            ["extension_set", '{"profile":"work01","id":"x","on":true}'], ["extension_set", '{"profile":"","id":"x","on":true}']]
-        assert app.asked("browser_clear_browsing_data") == [["cache", "work01"], ["cache", ""]]
-    with ducky(api=answers) as app:  # today's app takes the kind alone
+            ["extension_set", '{"profile":"","id":"x","on":true}']]
+        assert app.asked("browser_clear_browsing_data") == [["cache", ""]]
+    with ducky(api=answers) as app:  # an older app takes the kind alone
         app.wait_strip(["*UEFNDUCKY"])
         app.tab().evaluate(APP_ASK, [MAIN, "browser_clear_browsing_data", ["cache", ""]])
         assert app.asked("browser_clear_browsing_data") == [["cache"]]
@@ -248,7 +366,7 @@ def test_the_pointer_on_the_globe_warms_the_browser_once_a_minute() -> None:
         page = app.page
         _hover_globe(app)
         _hover_globe(app)
-        page.click(".plugin-header-btn")
+        _open(app)
         page.wait_for_selector(".browser-win-menu")
         page.wait_for_timeout(200)
         assert app.asked("browser_pane_command") == [["", "warm"]]
@@ -268,7 +386,7 @@ def test_an_app_that_does_not_know_warm_is_not_asked_again() -> None:
         page.wait_for_function("window.__api.some(c => c[0] === 'browser_pane_command')")
         page.evaluate(LATER)
         _hover_globe(app)
-        page.click(".plugin-header-btn")
+        _open(app)
         page.wait_for_selector(".browser-win-menu")
         page.wait_for_timeout(200)
         assert app.asked("browser_pane_command") == [["", "warm"]]

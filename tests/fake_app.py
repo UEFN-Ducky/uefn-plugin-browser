@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 from contextlib import contextmanager
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 import pytest
 
@@ -32,7 +32,7 @@ WINDOW = r"""<!doctype html><meta charset="utf-8"><body>
 <div id="strip"></div>
 <script>
 "use strict";
-const { wid, tabs, prefs, account, holes, bootAfter, slow, boots, api, answers } = START;
+const { wid, tabs, prefs, account, holes, bootAfter, slow, boots, api, answers, open } = START;
 window.__calls = [];      // what the Browser's pages asked for since this start
 window.__api = [];        // app methods the plugin's scripts called, [name, ...arguments]
 window.__apiAnswers = api;   // what window.pywebview.api.<name>() answers, by name
@@ -42,6 +42,8 @@ window.__activated = [];  // editor tabs brought to the front
 window.__pushed = [];     // events of the app's push bus
 window.__state = null;    // what browser.state answers, when a test sets it
 const panes = new Map();  // native pages: gone when Ducky closes, kept when only a page reloads
+for (const p of open) panes.set(p.pane_id, { type: "browser_pane_state", title: "", loading: false, ready: true, visible: false, can_back: false,
+  hidden_why: "hidden", ...p });
 const bag = { ...prefs };
 localStorage.setItem("uefn-plugin-ui-prefs:account", account);
 
@@ -72,6 +74,11 @@ window.pywebview = { api: new Proxy(usual, { get: (own, name) => name in own && 
   if (name === "browser_pane_logins" && String(args[0]).startsWith("account")) {
     window.__api.push(["ducky_logins", ...args]);
     return window.__apiAnswers.ducky_logins || { ok: false, error: "unknown action: '" + args[0] + "'" };
+  }
+  // So does the question who is signed in to Google, which every page asks at its start.
+  if (name === "browser_pane_logins" && args[0] === "google") {
+    window.__api.push(["google_account"]);
+    return window.__apiAnswers.google_account || { ok: false, error: "unknown action: 'google'" };
   }
   window.__api.push([name, ...args]);
   if (!(name in window.__apiAnswers)) throw new Error("method not allowed");
@@ -191,6 +198,70 @@ setTimeout(() => {
 </script></body>"""
 
 
+# The app's UI kit (/plugin-ui/_kit/ducky.js), as far as the Browser uses it: the same calls, the same
+# roles, onChange only when the person changes something.
+KIT = r""""use strict";
+window.DuckyKit = (() => {
+  const el = (tag, role, text) => {
+    const e = document.createElement(tag);
+    if (tag === "button") e.type = "button";
+    if (role) e.setAttribute("role", role);
+    e.textContent = text || "";
+    return e;
+  };
+  function toggle(o) {
+    let v = !!o.value;
+    const e = el("button", "switch", o.label);
+    const set = (now, fire) => { v = !!now; e.setAttribute("aria-checked", String(v)); if (fire && o.onChange) o.onChange(v); };
+    e.addEventListener("click", () => set(!v, true));
+    set(v);
+    return { el: e, get value() { return v; }, set: (now) => set(now) };
+  }
+  function choices(o) {
+    let v = o.value;
+    const e = el("div", "radiogroup");
+    const rows = o.options.map((x) => {
+      const b = el("button", "radio", x.label);
+      b.addEventListener("click", () => set(x.value, true));
+      e.append(b);
+      return [x.value, b];
+    });
+    const set = (now, fire) => {
+      v = now;
+      for (const [value, b] of rows) b.setAttribute("aria-checked", String(value === v));
+      if (fire && o.onChange) o.onChange(v);
+    };
+    set(v);
+    return { el: e, get value() { return v; }, set: (now) => set(now) };
+  }
+  function dropdown(o) {
+    let v = o.value;
+    const e = el("div");
+    const b = el("button");
+    const list = el("ul", "listbox");
+    list.hidden = true;
+    b.setAttribute("aria-label", o.label || "");
+    b.addEventListener("click", () => { list.hidden = !list.hidden; });
+    for (const x of o.options) {
+      const row = el("li", "option", x.label);
+      row.addEventListener("mousedown", () => set(x.value, true));
+      list.append(row);
+    }
+    const set = (now, fire) => {
+      v = now;
+      b.textContent = (o.options.find((x) => x.value === v) || {}).label || "Choose";
+      list.hidden = true;
+      if (fire && o.onChange) o.onChange(v);
+    };
+    set(v);
+    e.append(b, list);
+    return { el: e, get value() { return v; }, set: (now) => set(now) };
+  }
+  return { toggle, choices, dropdown };
+})();
+"""
+
+
 class Disk:
     """What stays when Ducky closes: each account's rows and the editor tabs of each window."""
 
@@ -229,7 +300,9 @@ class App:
     def __init__(self, context, disk: Disk, wid: str = "main", **start) -> None:
         self.context, self.disk, self.wid, self.start = context, disk, wid, start
         self.page = context.new_page()
-        self.page.goto(f"{ORIGIN}/?wid={wid}")
+        # A window of its own names the tab it was made for in its address, as in the app.
+        focus = f"&focus={quote(start['focus'], safe='')}" if start.get("focus") else ""
+        self.page.goto(f"{ORIGIN}/?wid={wid}{focus}")
 
     def restart(self) -> None:
         self.page.reload()
@@ -239,9 +312,10 @@ class App:
         self.page.wait_for_function("() => { const s = window.__duckyBrowserPlugin;"
                                     " return !!(s && s.history && s.openSettings); }")
 
-    def another(self, *tabs: str) -> App:
+    def another(self, *tabs: str, **start) -> App:
+        """``focus=<tab>`` makes it a window of its own."""
         self.disk.tabs["second"] = list(tabs)
-        return App(self.context, self.disk, "second", **self.start)
+        return App(self.context, self.disk, "second", **self.start | start)
 
     def tab(self, tab: str = MAIN):
         """The Browser page inside that editor tab, once it is there: a new frame starts blank."""
@@ -293,16 +367,24 @@ class App:
         raise AssertionError(f"{what} never came; saved: {self.disk.rows}")
 
 
+def is_on(tab, selector: str) -> bool:
+    """A switch or a choice of the UI kit: they are buttons, no checkboxes."""
+    return tab.get_attribute(selector, "aria-checked") == "true"
+
+
 def _serve(route, disk: Disk, start: dict) -> None:
     where = urlsplit(route.request.url)
     if where.path == "/":
         wid = parse_qs(where.query)["wid"][0]
         prefs = json.loads(disk.rows.get(disk.account, {}).get("prefs", "{}"))
+        boots = json.loads((ROOT / "plugin.json").read_text("utf-8"))["contributes"]["shell.boot"] if start.get("helper", True) else []
         begin = {"wid": wid, "tabs": disk.tabs.get(wid, []), "prefs": prefs, "account": disk.account,
                  "holes": start.get("holes", True), "bootAfter": start.get("boot_after", 0), "slow": start.get("slow", 5),
-                 "boots": [boot["entry"] for boot in json.loads((ROOT / "plugin.json").read_text("utf-8"))["contributes"]["shell.boot"]],
+                 "boots": [boot["entry"] for boot in boots], "open": start.get("open", []),
                  "api": start.get("api", {}), "answers": start.get("answers", {})}
         route.fulfill(content_type="text/html", body=WINDOW.replace("START", json.dumps(begin), 1))
+    elif where.path == "/plugin-ui/_kit/ducky.js":
+        route.fulfill(content_type="text/javascript", body=KIT)
     elif where.path.startswith("/plugin-ui/browser/"):
         route.fulfill(path=ROOT / where.path.removeprefix("/plugin-ui/browser/"))
     else:
@@ -315,7 +397,9 @@ def ducky(account: str = "me", prefs: dict | None = None, saved: dict | None = N
     """A running Ducky with these editor tabs open. ``refusals``: the test makes saves fail itself.
     ``api={name: answer}``: app methods its scripts may call (:meth:`App.asked` lists the calls);
     ``answers={method: answer}``: the same for the Browser pages' own calls (``browser.logins``).
-    Both can change while it runs: ``page.evaluate("window.__apiAnswers.<name> = ...")``."""
+    ``open=[{pane_id, url, …}]``: native pages that are up already, as after a move from another
+    window. ``helper=False``: an app that runs no start script in this window.
+    Both answers can change while it runs: ``page.evaluate("window.__apiAnswers.<name> = ...")``."""
     sync_api = pytest.importorskip("playwright.sync_api")
     with sync_api.sync_playwright() as pw:
         try:

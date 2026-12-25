@@ -1,9 +1,9 @@
 {
   "id": "browser",
   "kind": "plugin",
-  "version": "1.0.57",
+  "version": "1.0.58",
   "label": "Web Browser",
-  "description": "Real Chromium browser tab inside UEFN Ducky \u2014 docs, dashboards, search, local dev servers, and AI-driven navigation via browser_* MCP tools. Workflows show a page with the Open in Ducky browser node. Agents take frames from any moment of a YouTube video with browser_video_frames. You stay signed in to your websites after a restart, each Ducky account on its own; Windows Hello can lock those logins while Ducky is closed, and a private window keeps none. Profiles keep work and personal logins apart, and extensions come from the Chrome Web Store (both with the newest UEFN Ducky). Ads and trackers are blocked. Agents use only the sites you allow in the chat. They can also use your own Google Chrome (chrome_* tools, Chrome DevTools MCP bundled): only when you allow it in the chat, with a warning that it is your real Chrome.",
+  "description": "Real Chromium browser tab inside UEFN Ducky \u2014 docs, dashboards, search, local dev servers, and AI-driven navigation via browser_* MCP tools. Workflows show a page with the Open in Ducky browser node. Agents take frames from any moment of a YouTube video with browser_video_frames. You stay signed in to your websites after a restart, each Ducky account on its own; Windows Hello can lock those logins while Ducky is closed, and a private window keeps none. Extensions come from the Chrome Web Store, and downloads have a list of their own (both with the newest UEFN Ducky). Ads and trackers are blocked. Agents only see the tabs you turn on or they opened, on sites you allow in the chat. They can also use your own Google Chrome (chrome_* tools, Chrome DevTools MCP bundled): only when you allow it in the chat, with a warning that it is your real Chrome.",
   "min_app_version": "1.2.357",
   "default_enabled": true,
   "secret_keys": [],
